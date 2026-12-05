@@ -6,11 +6,9 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "assets" / "claude-codex-queue.ico"
-PNG32_OUT = ROOT / "assets" / "claude-codex-queue-32.png"
-PNG128_OUT = ROOT / "assets" / "claude-codex-queue-128.png"
-PACKAGE_OUT = ROOT / "claude_vscode_queue" / "assets" / "claude-codex-queue.ico"
-PACKAGE_PNG32_OUT = ROOT / "claude_vscode_queue" / "assets" / "claude-codex-queue-32.png"
+OUT = ROOT / "codex_queue" / "assets" / "codex-queue.ico"
+PNG32_OUT = OUT.with_name("codex-queue-32.png")
+PNG128_OUT = OUT.with_name("codex-queue-128.png")
 
 
 def rgba(size: int) -> bytearray:
@@ -29,47 +27,13 @@ def rgba(size: int) -> bytearray:
                 if dx * dx + dy * dy <= radius * radius:
                     set_px(x, y, color)
 
-    def circle(cx: int, cy: int, r: int, color: tuple[int, int, int, int]) -> None:
-        rr = r * r
-        for y in range(cy - r, cy + r + 1):
-            for x in range(cx - r, cx + r + 1):
-                if (x - cx) * (x - cx) + (y - cy) * (y - cy) <= rr:
-                    set_px(x, y, color)
-
-    def triangle(points: list[tuple[int, int]], color: tuple[int, int, int, int]) -> None:
-        min_x = min(p[0] for p in points)
-        max_x = max(p[0] for p in points)
-        min_y = min(p[1] for p in points)
-        max_y = max(p[1] for p in points)
-
-        def sign(p1: tuple[int, int], p2: tuple[int, int], p3: tuple[int, int]) -> int:
-            return (p1[0] - p3[0]) * (p2[1] - p3[1]) - (p2[0] - p3[0]) * (p1[1] - p3[1])
-
-        for y in range(min_y, max_y + 1):
-            for x in range(min_x, max_x + 1):
-                p = (x, y)
-                d1 = sign(p, points[0], points[1])
-                d2 = sign(p, points[1], points[2])
-                d3 = sign(p, points[2], points[0])
-                if not ((d1 < 0 or d2 < 0 or d3 < 0) and (d1 > 0 or d2 > 0 or d3 > 0)):
-                    set_px(x, y, color)
-
-    # Background.
-    for y in range(size):
-        for x in range(size):
-            shade = int(20 + 20 * (x + y) / (2 * size))
-            set_px(x, y, (shade, 42 + shade // 3, 48 + shade // 4, 255))
-
-    rounded_rect(size // 12, size // 12, size - size // 12, size - size // 12, size // 7, (15, 118, 110, 255))
-    rounded_rect(size // 6, size // 6, size - size // 6, size - size // 6, size // 10, (247, 247, 244, 255))
-    rounded_rect(size // 4, size // 3, size * 3 // 5, size // 3 + size // 13, size // 30, (15, 118, 110, 255))
-    rounded_rect(size // 4, size // 2 - size // 26, size * 3 // 5, size // 2 + size // 26, size // 30, (15, 118, 110, 255))
-    rounded_rect(size // 4, size * 2 // 3 - size // 26, size * 3 // 5, size * 2 // 3 + size // 26, size // 30, (15, 118, 110, 255))
-    circle(size * 2 // 3, size // 2, size // 7, (124, 45, 18, 255))
-    triangle(
-        [(size * 2 // 3 - size // 18, size // 2 - size // 12), (size * 2 // 3 - size // 18, size // 2 + size // 12), (size * 2 // 3 + size // 13, size // 2)],
-        (247, 247, 244, 255),
-    )
+    rounded_rect(0, 0, size, size, size // 5, (18, 48, 40, 255))
+    for row in range(3):
+        y = size * (4 + 4 * row) // 18
+        height = max(1, size // 9)
+        color = (116, 234, 176, 255) if row == 0 else (228, 248, 239, 255)
+        rounded_rect(size // 5, y, size // 3, y + height, height // 3, color)
+        rounded_rect(size * 2 // 5, y, size * (14 - row) // 18, y + height, height // 3, color)
     return data
 
 
@@ -105,12 +69,9 @@ def write_ico() -> None:
     png32 = png_from_rgba(32, rgba(32))
     png128 = png_from_rgba(128, rgba(128))
     OUT.parent.mkdir(parents=True, exist_ok=True)
-    PACKAGE_OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_bytes(ico)
     PNG32_OUT.write_bytes(png32)
     PNG128_OUT.write_bytes(png128)
-    PACKAGE_OUT.write_bytes(ico)
-    PACKAGE_PNG32_OUT.write_bytes(png32)
     print(OUT)
     print(PNG32_OUT)
     print(PNG128_OUT)

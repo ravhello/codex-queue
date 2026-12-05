@@ -36,7 +36,7 @@ requests, and other contributions that violate this Code of Conduct. Repeated or
 serious violations may result in a temporary or permanent ban.
 
 Report conduct incidents privately through
-[GitHub private vulnerability reporting](https://github.com/ravhello/claude-codex-queue/security/advisories/new).
+[GitHub private vulnerability reporting](https://github.com/ravhello/codex-queue/security/advisories/new).
 Maintainers will respect the reporter's privacy and respond proportionately.
 
 ## Attribution

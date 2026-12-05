@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.4.0
+
+- Renamed the app to Codex Queue and redesigned the dashboard around Codex tasks.
+- Removed Claude integrations, provider switching and Windows autostart installers.
+- Kept the Codex queue, settings checks, task previews, linked account copies and recovery after usage limits.
+- Added explicit import of previous Codex queue entries into separate state. Imported entries require manual review before retry.
+- Serialized runner processes and preserved queue additions made while a prompt is running.
+
 ## 0.3.1 - 2026-08-01
 
 - Added complete zero-dependency English and Italian dashboard localization selected from the browser locale, with an optional per-tab URL override and translated dynamic queue, account, error and auto-continue states.

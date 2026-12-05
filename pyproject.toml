@@ -3,22 +3,19 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "claude-codex-queue"
-version = "0.3.1"
-description = "Local queue and auto-continue runner for Claude Code sessions and Codex App tasks."
+name = "codex-queue"
+version = "0.4.0"
+description = "Local prompt queue and usage-limit recovery for Codex tasks."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [
-  { name = "Claude + Codex Queue contributors" }
+  { name = "Codex Queue contributors" }
 ]
 keywords = [
   "ai-agents",
-  "anthropic",
   "automation",
-  "claude",
-  "claude-code",
   "codex",
   "developer-tools",
   "openai",
@@ -43,25 +40,23 @@ classifiers = [
 dependencies = []
 
 [project.urls]
-Homepage = "https://github.com/ravhello/claude-codex-queue"
-Issues = "https://github.com/ravhello/claude-codex-queue/issues"
-Changelog = "https://github.com/ravhello/claude-codex-queue/blob/main/CHANGELOG.md"
-Documentation = "https://github.com/ravhello/claude-codex-queue/blob/main/docs/ARCHITECTURE.md"
-Discussions = "https://github.com/ravhello/claude-codex-queue/discussions"
-Releases = "https://github.com/ravhello/claude-codex-queue/releases"
-Source = "https://github.com/ravhello/claude-codex-queue"
+Homepage = "https://github.com/ravhello/codex-queue"
+Issues = "https://github.com/ravhello/codex-queue/issues"
+Changelog = "https://github.com/ravhello/codex-queue/blob/main/CHANGELOG.md"
+Documentation = "https://github.com/ravhello/codex-queue/blob/main/docs/ARCHITECTURE.md"
+Discussions = "https://github.com/ravhello/codex-queue/discussions"
+Releases = "https://github.com/ravhello/codex-queue/releases"
+Source = "https://github.com/ravhello/codex-queue"
 
 [project.scripts]
-claude-codex-queue = "claude_vscode_queue.app:main"
-claude-codex-queue-web = "claude_vscode_queue.web:main"
-claude-vscode-queue = "claude_vscode_queue.app:main"
-claude-vscode-queue-web = "claude_vscode_queue.web:main"
+codex-queue = "codex_queue.app:main"
+codex-queue-web = "codex_queue.web:main"
 
 [tool.setuptools]
-packages = ["claude_codex_queue", "claude_vscode_queue", "claude_vscode_queue.assets"]
+packages = ["codex_queue", "codex_queue.assets"]
 
 [tool.setuptools.package-data]
-claude_vscode_queue = ["assets/*.ico", "assets/*.png"]
+"codex_queue.assets" = ["*.ico", "*.png"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

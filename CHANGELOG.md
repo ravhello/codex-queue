@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.4.1
+
+- Hold queued prompts when Codex has already reported an active usage limit and reset time.
+- Show the reset time and earliest send time in the dashboard and queue.
+- Refresh the project logo and README, and add a recorded weekly reset demo.
+
 ## 0.4.0
 
 - Renamed the app to Codex Queue and redesigned the dashboard around Codex tasks.

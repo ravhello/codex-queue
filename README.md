@@ -1,11 +1,39 @@
-# Codex Queue
+<p align="center">
+  <img src="codex_queue/assets/codex-queue-128.png" width="72" height="72" alt="">
+</p>
+<h1 align="center">Codex Queue</h1>
+<p align="center"><strong>Queue prompts in an existing Codex chat and send them after your weekly usage limit resets.</strong></p>
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="https://github.com/ravhello/codex-queue/releases/latest">Latest release</a>
+</p>
+<p align="center">
+  <a href="https://github.com/ravhello/codex-queue/actions/workflows/ci.yml"><img src="https://github.com/ravhello/codex-queue/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/ravhello/codex-queue/releases/latest"><img src="https://img.shields.io/github/v/release/ravhello/codex-queue" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-18795a" alt="MIT license"></a>
+</p>
 
-![Codex Queue icon](codex_queue/assets/codex-queue-128.png)
+## Weekly reset demo
 
-Queue prompts for existing Codex tasks, wait for usage limits to reset, and resume
-interrupted work. Codex Queue runs locally and uses your signed-in Codex CLI.
+![Codex Queue demo: select the Fix CSV import task, queue two prompts, wait for the weekly reset, then send both prompts to the same task in order.](docs/assets/weekly-reset.gif)
 
-![Codex Queue dashboard with synthetic tasks](docs/assets/dashboard.png)
+*Recorded in Codex Queue with synthetic data. The wait is shortened in the
+recording.* [MP4](docs/assets/weekly-reset.mp4)
+· [Static screenshot](docs/assets/dashboard.png)
+
+## How it works
+
+1. **Pick the Codex chat.** Select an existing task and check its last message.
+2. **Queue your next prompts.** Paste them in order, separated by a line with
+   only `---`.
+3. **Wait for the weekly reset.** When Codex has recorded an active limit and
+   its reset time, the queue shows when it can send. It holds the prompts
+   until the reset plus one minute, then submits them to that same task.
+
+Codex Queue runs locally with your signed-in Codex CLI. It also checks other
+recorded usage windows, such as the five-hour limit, if they still block
+the account. Leave the local server running for automatic delivery.
 
 ## Quick start
 
@@ -26,13 +54,12 @@ when you need it. Keep the server running for the queue or auto-continue to
 operate. The browser tab can be closed. **Stop** pauses the runner for the
 current dashboard session, and **Start runner** resumes it.
 
-- Pick an existing task, check its last message, and add prompts in order.
-  Separate multiple prompts with a line containing only `---`.
 - The default uses the task's saved model, effort, sandbox and approval policy
   when available. Change them per submission in the composer.
 - Enable auto-continue on individual tasks to watch for a recorded usage
   limit. Multiple tasks can be watched at once.
-- Recovery waits for the recorded reset plus one minute. It retries an
+- If a send hits a limit before a reset is known, recovery uses the reset
+  once Codex reports it. It retries an
   unprocessed text prompt or sends `continua` after interrupted work.
   Remaining failed prompts keep their original order.
 - The usage panel displays the latest recorded reset and account snapshot.

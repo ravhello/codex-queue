@@ -697,6 +697,7 @@ class QueueRequestHandler(BaseHTTPRequestHandler):
         fingerprint = app.settings_fingerprint(self.state.paths, chat)
         overrides = app.selected_setting_overrides(payload)
         priority = int(payload.get("priority") if isinstance(payload.get("priority"), int) else 100)
+        available_at = app.known_limit_available_at(self.state.paths, chat)
         queue = app.load_queue(self.state.paths.queue_file)
         created = app.now_utc()
         start_order = len(queue.get("items", []))
@@ -714,6 +715,7 @@ class QueueRequestHandler(BaseHTTPRequestHandler):
                     "prompt": message,
                     "attempts": 0,
                     "not_before": None,
+                    "limit_wait_until": available_at.isoformat() if available_at else None,
                     "last_error": None,
                     "last_log": None,
                     "fingerprint": fingerprint,
@@ -979,7 +981,7 @@ HTML = r"""<!doctype html>
       outline: 2px solid #22876f;
       outline-offset: 2px;
     }
-    h2 { font-size: 13px; margin: 0 0 10px; text-transform: uppercase; color: var(--muted); letter-spacing: 0; }
+    h2 { font-size: 16px; margin: 0 0 10px; font-weight: 680; letter-spacing: 0; }
     main {
       display: grid;
       grid-template-columns: minmax(280px, 360px) minmax(420px, 1fr);
@@ -999,7 +1001,7 @@ HTML = r"""<!doctype html>
     .grow { flex: 1; min-width: 160px; }
     .settings-grid {
       display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
+      grid-template-columns: minmax(0, 1fr) minmax(0, .85fr) minmax(0, 1.32fr) minmax(0, 1.14fr) minmax(0, .74fr);
       gap: 8px;
       margin-top: 10px;
     }
@@ -1060,7 +1062,7 @@ HTML = r"""<!doctype html>
     }
     textarea {
       width: 100%;
-      min-height: 210px;
+      min-height: 132px;
       resize: vertical;
       padding: 10px;
       font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
@@ -1073,11 +1075,15 @@ HTML = r"""<!doctype html>
       word-break: break-word;
     }
     .limit-summary {
-      border-left: 3px solid var(--accent);
-      padding: 2px 0 2px 10px;
-      margin-bottom: 10px;
-      line-height: 1.5;
+      display: grid;
+      gap: 7px;
+      margin-bottom: 12px;
     }
+    .limit-fact { display: grid; gap: 2px; padding: 9px 10px; background: #eaf3ef; border-radius: 6px; }
+    .limit-fact.wait { background: #fff3df; color: #79470e; }
+    .limit-fact b { font-size: 14px; color: var(--ink); }
+    .limit-fact small { font-size: 11px; }
+    .prompt-target { display: block; min-height: 21px; margin: -4px 0 8px; }
     .limit-list { display: grid; }
     .limit-account {
       border-top: 1px solid var(--line);
@@ -1129,7 +1135,7 @@ HTML = r"""<!doctype html>
     .chat-list {
       display: grid;
       gap: 7px;
-      max-height: 360px;
+      max-height: 275px;
       overflow: auto;
       padding-right: 3px;
     }
@@ -1182,6 +1188,8 @@ HTML = r"""<!doctype html>
       background: #f8fafc;
     }
     .pending { color: var(--blue); border-color: #bfdbfe; background: #eff6ff; }
+    .waiting-reset { color: #79470e; border-color: #ebcb93; background: #fff3df; }
+    .queue-deadline { display: block; margin-top: 3px; font-size: 11px; color: var(--muted); }
     .done { color: var(--ok); border-color: #bbf7d0; background: #f0fdf4; }
     .failed, .blocked { color: var(--danger); border-color: #fecaca; background: #fff1f2; }
     .recovery { color: var(--accent-2); border-color: #fed7aa; background: #fff7ed; }
@@ -1258,18 +1266,19 @@ HTML = r"""<!doctype html>
         <div id="chat-list" class="chat-list"></div>
       </section>
       <section>
-        <h2 data-i18n="environment">Environment</h2>
-        <div id="doctor" class="meta" data-i18n="loading">Loading...</div>
-      </section>
-      <section>
         <h2 data-i18n="accountLimits">Account limits</h2>
         <div id="limit-summary" class="limit-summary meta" data-i18n="detecting">Detecting...</div>
         <div id="limit-list" class="limit-list"></div>
+      </section>
+      <section>
+        <h2 data-i18n="environment">Environment</h2>
+        <div id="doctor" class="meta" data-i18n="loading">Loading...</div>
       </section>
     </div>
     <div class="stack">
       <section>
         <h2 data-i18n="messages">Messages</h2>
+        <span id="selected-chat" class="meta prompt-target" data-i18n="noChatSelected">No task selected</span>
         <textarea id="messages" spellcheck="false" data-i18n-placeholder="messagesPlaceholder" placeholder="One message or multiple messages separated by a line with only ---"></textarea>
         <div class="settings-grid">
           <label class="field-label"><span data-i18n="model">Model</span><input id="model-select" autocomplete="off" spellcheck="false"></label>
@@ -1290,7 +1299,6 @@ HTML = r"""<!doctype html>
           <button id="check-btn" data-i18n="checkSettings">Check settings</button>
           <button id="auto-btn" class="blue" data-i18n="enableAutoContinue">Auto-continue</button>
           <button id="transfer-btn" data-i18n="copyToActiveChatGpt">Copy to active account</button>
-          <span id="selected-chat" class="meta grow" data-i18n="noChatSelected">No chat selected</span>
           <span id="auto-feedback" class="meta auto-feedback" aria-live="polite"></span>
         </div>
       </section>
@@ -1342,7 +1350,7 @@ HTML = r"""<!doctype html>
         importToActiveAccount: "Import into active account",
         importInProgress: "Importing...",
         copyToActiveChatGpt: "Copy to active ChatGPT account",
-        noChatSelected: "No chat selected",
+        noChatSelected: "No task selected",
         status: "Status",
         id: "ID",
         item: "Item",
@@ -1478,6 +1486,10 @@ HTML = r"""<!doctype html>
         autoContinue: "Auto-continue",
         attemptsAbbrev: "att.",
         queueStatePending: "pending",
+        queueWaitingReset: "Waiting for reset",
+        queueWaitingUntil: "Ready after {time}",
+        resumesAt: "Queue resumes",
+        targetTask: "To: {title}",
         queueStateRunning: "running",
         queueStateDone: "done",
         queueStateFailed: "failed",
@@ -1544,7 +1556,7 @@ HTML = r"""<!doctype html>
         importToActiveAccount: "Importa nell'account attivo",
         importInProgress: "Importo...",
         copyToActiveChatGpt: "Copia nell'account ChatGPT attivo",
-        noChatSelected: "Nessuna chat selezionata",
+        noChatSelected: "Nessuna task selezionata",
         status: "Stato",
         id: "ID",
         item: "Elemento",
@@ -1680,6 +1692,10 @@ HTML = r"""<!doctype html>
         autoContinue: "Auto-continua",
         attemptsAbbrev: "tent.",
         queueStatePending: "in attesa",
+        queueWaitingReset: "Attesa reset",
+        queueWaitingUntil: "Invio dopo {time}",
+        resumesAt: "Ripresa della coda",
+        targetTask: "A: {title}",
         queueStateRunning: "in esecuzione",
         queueStateDone: "completato",
         queueStateFailed: "fallito",
@@ -1844,18 +1860,15 @@ HTML = r"""<!doctype html>
 
       if (firstAvailable) {
         summary.push(
-          `<b>${t("firstAccountUnlock")}</b>: ${escapeHtml(firstAvailable.provider_label)} · `
-          + `${escapeHtml(firstAvailable.account_label)} · ${escapeHtml(firstAvailable.account_short_key || "")} · `
-          + `${escapeHtml(formatDateTime(firstAvailable.available_at))}`
+          `<div class="limit-fact wait"><span>${t("resumesAt")}</span>`
+          + `<b>${escapeHtml(formatDateTime(firstAvailable.available_at))}</b>`
+          + `<small>${escapeHtml(firstAvailable.account_label)} · ${t("marginIncluded")}</small></div>`
         );
-      } else {
-        summary.push(`<b>${t("currentlyLimitedAccounts")}</b>: ${escapeHtml(String(Number(overview.limited_count) || 0))}`);
       }
       if (firstReset) {
         summary.push(
-          `<b>${t("firstQuotaReset")}</b>: ${escapeHtml(firstReset.provider_label)} · `
-          + `${escapeHtml(firstReset.account_label)} · ${escapeHtml(firstReset.account_short_key || "")} · `
-          + `${escapeHtml(localizeLimitWindowLabel(firstReset.window_label))} · ${escapeHtml(formatDateTime(firstReset.reset_at))}`
+          `<div class="limit-fact"><span>${t("firstQuotaReset")} · ${escapeHtml(localizeLimitWindowLabel(firstReset.window_label))}</span>`
+          + `<b>${escapeHtml(formatDateTime(firstReset.reset_at))}</b><small>${escapeHtml(firstReset.account_label)}</small></div>`
         );
       } else {
         summary.push(t("noFutureReset"));
@@ -1865,7 +1878,7 @@ HTML = r"""<!doctype html>
         ? t("dataUpdated", { time: formatDateTime(overview.refreshed_at) })
         : (checking ? t("readingAccounts") : t("waitingUsage"));
       summary.push(`<span class="meta">${escapeHtml(refreshed)}${checking ? ` · ${t("checkInProgress")}` : ""}</span>`);
-      $("limit-summary").innerHTML = summary.join("<br>");
+      $("limit-summary").innerHTML = summary.join("");
 
       if (!accounts.length) {
         $("limit-list").innerHTML = `<div class="empty">${t("noRegisteredAccounts")}</div>`;
@@ -1887,7 +1900,7 @@ HTML = r"""<!doctype html>
         const windowRows = windows.length
           ? windows.map((window) => {
               const numeric = Number(window.used_percent);
-              const hasPercent = Number.isFinite(numeric);
+              const hasPercent = window.used_percent != null && Number.isFinite(numeric);
               const percent = hasPercent ? Math.max(0, Math.min(100, numeric)) : 0;
               const percentLabel = hasPercent ? `${Math.round(numeric)}%` : t("notAvailable");
               const resetLabel = window.reset_at
@@ -2049,6 +2062,9 @@ HTML = r"""<!doctype html>
 
     function renderSettingsControls() {
       const chat = selectedChat();
+      $("selected-chat").textContent = chat
+        ? `${t("targetTask", { title: chat.title || chat.short_id })} · ${chat.can_queue ? accountText(chat) : t("viewOnly")}`
+        : t("noChatSelected");
       const reset = state.settingsSession !== state.selected;
       const previousModel = reset ? "" : $("model-select").value;
       const previousEffort = reset ? "" : $("effort-select").value;
@@ -2272,7 +2288,6 @@ HTML = r"""<!doctype html>
         btn.onclick = () => {
           state.selected = chat.session_id;
           state.settingsSession = null;
-          $("selected-chat").textContent = `${chat.short_id} · ${chat.title || location || ""} · ${usableBadge} · ${accountText(chat)}`;
           renderSettingsControls();
           renderAutoButton();
           renderAutoFeedback();
@@ -2296,9 +2311,19 @@ HTML = r"""<!doctype html>
     }
 
     function renderQueue(data) {
+      const previousStatus = new Map(state.queue.map((item) => [item.id, item.status]));
       state.queue = [...(data.items || [])].sort((a, b) =>
         (a.priority ?? 100) - (b.priority ?? 100) || (a.order ?? 0) - (b.order ?? 0)
       );
+      for (const item of state.queue) {
+        if (item.status !== "done" || !previousStatus.has(item.id) || previousStatus.get(item.id) === "done") continue;
+        delete state.messagePreviews[item.session_id];
+        const chat = state.chats.find((candidate) => candidate.session_id === item.session_id);
+        if (chat) {
+          chat.last_user_message_loaded = false;
+          void loadChatPreview(item.session_id);
+        }
+      }
       state.autoContinues = Array.isArray(data.auto_continues)
         ? data.auto_continues
         : (data.auto_continue ? [data.auto_continue] : []);
@@ -2354,19 +2379,25 @@ HTML = r"""<!doctype html>
         return;
       }
 
-      const rows = state.queue.map((item) => `
+      const rows = state.queue.map((item) => {
+        const limitWait = item.status === "pending" && Date.parse(item.limit_wait_until) > Date.now();
+        const waitingStatus = limitWait ? "waiting-reset" : item.status;
+        const deadline = Math.max(Date.parse(item.limit_wait_until) || 0, Date.parse(item.not_before) || 0);
+        const readyAfter = limitWait
+          ? `<span class="queue-deadline">${escapeHtml(t("queueWaitingUntil", { time: formatDateTime(deadline) }))}</span>`
+          : "";
+        return `
         <tr>
-          <td style="width:82px"><span class="status-pill ${escapeHtml(item.status || "")}">${escapeHtml(queueStatusLabel(item.status))}</span></td>
-          <td style="width:90px">${escapeHtml(item.id || "")}<br><span class="meta">${escapeHtml(String(item.attempts || 0))} ${t("attemptsAbbrev")}</span></td>
-          <td><span class="badge">Codex</span> ${escapeHtml(item.title || item.session_id || "")}<br><span class="meta">${t("priority")}: ${escapeHtml(String(item.priority ?? 100))} · ${escapeHtml((item.prompt || "").slice(0, 180))}</span></td>
+          <td style="width:160px"><span class="status-pill ${escapeHtml(waitingStatus || "")}">${escapeHtml(limitWait ? t("queueWaitingReset") : queueStatusLabel(item.status))}</span>${readyAfter}</td>
+          <td><b>${escapeHtml(item.title || item.session_id || "")}</b><br><span class="meta">${escapeHtml((item.prompt || "").slice(0, 180))}</span></td>
           <td style="width:178px">
             <button data-remove="${escapeAttr(item.id || "")}" ${item.status === "running" ? "disabled" : ""}>${t("remove")}</button>
             <button data-reset="${escapeAttr(item.id || "")}" ${["failed", "blocked"].includes(item.status) ? "" : "disabled"}>${t("reset")}</button>
           </td>
         </tr>
-      `).join("");
+      `; }).join("");
 
-      $("queue").innerHTML = autoBoxes + recoveryBox + `<div class="queue-table"><table><thead><tr><th>${t("status")}</th><th>${t("id")}</th><th>${t("item")}</th><th>${t("actions")}</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+      $("queue").innerHTML = autoBoxes + recoveryBox + `<div class="queue-table"><table><thead><tr><th>${t("status")}</th><th>${t("messages")}</th><th>${t("actions")}</th></tr></thead><tbody>${rows}</tbody></table></div>`;
     }
 
     function queueStatusLabel(status) {

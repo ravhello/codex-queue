@@ -3051,6 +3051,24 @@ def latest_rate_limit_reset_from_chat(chat: Chat, now: dt.datetime | None = None
     return codex_rate_limit_reset_from_path(chat.jsonl_path, now)
 
 
+def known_limit_available_at(
+    paths: Paths, chat: Chat, now: dt.datetime | None = None,
+) -> dt.datetime | None:
+    now = now or local_now()
+    # The account snapshot may come from another task in the same account.
+    # The selected transcript can have recorded a newer limit before the next scan.
+    index = load_account_index(paths)
+    record = index["accounts"].get(chat.account_key) if chat.account_key else None
+    status = record.get("limit_status") if isinstance(record, dict) else None
+    transcript = codex_limit_status_from_path(chat.jsonl_path, now=now)
+    available = [
+        parse_iso(snapshot.get("available_at")) for snapshot in (status, transcript)
+        if isinstance(snapshot, dict) and snapshot.get("limited")
+        and isinstance(snapshot.get("available_at"), str)
+    ]
+    return max((value for value in available if value is not None and value > now), default=None)
+
+
 def limit_value(data: dict[str, Any], *names: str) -> Any:
     for name in names:
         if name in data:
@@ -3201,7 +3219,7 @@ def codex_limit_status(
             for window in snapshot_windows
             if window["id"].endswith(f":{reached_text}")
         ]
-        snapshot_blocking = reached_slots or exhausted
+        snapshot_blocking = [window for window in snapshot_windows if window in reached_slots or window in exhausted]
         if reached and not snapshot_blocking:
             snapshot_blocking = snapshot_windows
         snapshot_limited = bool(reached or exhausted)
@@ -3689,8 +3707,11 @@ def active_auto_continues(queue: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def item_ready(item: dict[str, Any]) -> bool:
-    not_before = parse_iso(item.get("not_before"))
-    return not_before is None or not_before <= dt.datetime.now(UTC)
+    now = dt.datetime.now(UTC)
+    return all(
+        deadline is None or deadline <= now
+        for deadline in (parse_iso(item.get("not_before")), parse_iso(item.get("limit_wait_until")))
+    )
 
 
 def recovery_ready(recovery: dict[str, Any]) -> bool:
@@ -4047,6 +4068,7 @@ def command_add(args: argparse.Namespace) -> int:
     chat = remember_chat_account(paths, chat)
     fingerprint = settings_fingerprint(paths, chat)
     overrides = selected_setting_overrides(vars(args))
+    available_at = known_limit_available_at(paths, chat)
     queue = load_queue(paths.queue_file)
     start_order = len(queue["items"])
     created = now_utc()
@@ -4064,6 +4086,7 @@ def command_add(args: argparse.Namespace) -> int:
                 "prompt": prompt,
                 "attempts": 0,
                 "not_before": args.not_before,
+                "limit_wait_until": available_at.isoformat() if available_at else None,
                 "last_error": None,
                 "last_log": None,
                 "fingerprint": fingerprint,
@@ -4224,9 +4247,10 @@ def seconds_until_ready(queue: dict[str, Any], default: int) -> int:
         if not_before and not_before > now:
             waits.append(max(1, int((not_before - now).total_seconds())))
     for item in pending_items(queue):
-        not_before = parse_iso(item.get("not_before"))
-        if not_before and not_before > now:
-            waits.append(max(1, int((not_before - now).total_seconds())))
+        item_deadlines = [parse_iso(item.get(key)) for key in ("not_before", "limit_wait_until")]
+        ready_at = max((deadline for deadline in item_deadlines if deadline is not None), default=now)
+        if ready_at > now:
+            waits.append(max(1, int((ready_at - now).total_seconds())))
     return min(waits) if waits else default
 
 
@@ -4722,7 +4746,20 @@ def run_queue(args: argparse.Namespace, paths: Paths) -> int:
             print(f"Bloccato {item['id']}: {account_error}")
             return 1
 
+        available_at = known_limit_available_at(paths, chat)
+        if available_at:
+            deadline = available_at.isoformat()
+            for pending in pending_items(queue):
+                if pending.get("account_key") == item.get("account_key"):
+                    pending["limit_wait_until"] = deadline
+            save_queue(paths.queue_file, queue)
+            print(f"Limite Codex attivo. Coda in attesa fino a {deadline}.")
+            if args.once:
+                return RATE_LIMIT_EXIT
+            continue
+
         print(f"Invio {item['id']} a chat {item['session_id'][:8]}: {truncate(item.get('title'), 60)}")
+        item.pop("limit_wait_until", None)
         item["attempts"] = int(item.get("attempts", 0)) + 1
         item["status"] = "running"
         save_queue(paths.queue_file, queue)

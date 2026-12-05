@@ -120,6 +120,58 @@ print("ok")
             prepare.assert_not_called()
         self.assertEqual(len(self.sent()), 1)
 
+    def test_weekly_limit_from_another_task_holds_new_prompts_without_attempts(self):
+        now = dt.datetime.now(dt.timezone.utc)
+        reset = (now + dt.timedelta(days=2)).replace(microsecond=0)
+        index = app.load_account_index(self.paths)
+        app.register_active_codex_account(self.paths, index)
+        index["accounts"][self.account.key]["limit_status"] = app.codex_limit_status({
+            "primary": {"used_percent": 26, "window_minutes": 300},
+            "secondary": {"used_percent": 100, "window_minutes": 10080, "resets_at": reset.timestamp()},
+        })
+        app.save_account_index(self.paths, index)
+
+        self.handler.api_add({"session_id": self.session, "messages": "first\n---\nsecond"})
+        self.assertEqual(self.run_cli("run", "--once"), app.RATE_LIMIT_EXIT)
+        queue = app.load_queue(self.paths.queue_file)
+        self.assertEqual(len(queue["items"]), 2)
+        self.assertTrue(all(
+            app.parse_iso(item["limit_wait_until"]) == reset + dt.timedelta(minutes=1)
+            and item["attempts"] == 0
+            for item in queue["items"]
+        ))
+        self.assertFalse(self.sent())
+
+        next_day = (now + dt.timedelta(days=3)).isoformat()
+        queue["items"][0]["not_before"] = next_day
+        app.save_queue(self.paths.queue_file, queue)
+        with patch.object(app.dt, "datetime", wraps=app.dt.datetime) as clock:
+            clock.now.return_value = reset + dt.timedelta(minutes=2)
+            self.assertFalse(app.item_ready(queue["items"][0]))
+            self.assertTrue(app.item_ready(queue["items"][1]))
+
+    def test_weekly_limit_recorded_after_enqueue_is_checked_before_sending(self):
+        self.handler.api_add({"session_id": self.session, "messages": "first"})
+        now = dt.datetime.now(dt.timezone.utc)
+        reset = now + dt.timedelta(hours=1)
+        self.transcript.write_text(json.dumps({
+            "timestamp": now.isoformat(),
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "rate_limits": {
+                    "primary": {"used_percent": 100, "window_minutes": 300, "resets_at": now.timestamp()},
+                    "secondary": {"used_percent": 100, "window_minutes": 10080, "resets_at": reset.timestamp()},
+                    "rate_limit_reached_type": "primary",
+                },
+            },
+        }) + "\n", encoding="utf-8")
+        self.assertEqual(self.run_cli("run", "--once"), app.RATE_LIMIT_EXIT)
+        item = app.load_queue(self.paths.queue_file)["items"][0]
+        self.assertEqual(app.parse_iso(item["limit_wait_until"]), reset + dt.timedelta(minutes=1))
+        self.assertEqual(item["attempts"], 0)
+        self.assertFalse(self.sent())
+
     def test_queue_keeps_concurrent_addition_when_runner_saves_result(self):
         self.handler.api_add({"session_id": self.session, "messages": "first"})
         runner_queue = app.load_queue(self.paths.queue_file)

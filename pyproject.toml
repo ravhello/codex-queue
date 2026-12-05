@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "codex-queue"
-version = "0.4.0"
-description = "Local prompt queue and usage-limit recovery for Codex tasks."
+version = "0.4.1"
+description = "Queue prompts in an existing Codex chat and send them after the weekly usage limit resets."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"

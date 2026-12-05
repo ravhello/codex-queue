@@ -12,28 +12,53 @@ PNG128_OUT = OUT.with_name("codex-queue-128.png")
 
 
 def rgba(size: int) -> bytearray:
+    scale = 4
+    working_size = size * scale
+    pixels = bytearray(working_size * working_size * 4)
+    dark = (19, 44, 39, 255)
+    mint = (121, 233, 178, 255)
+    white = (241, 252, 246, 255)
+    muted = (142, 175, 164, 255)
+
+    def capsule(x: float, y: float, ax: float, ay: float, bx: float, by: float, radius: float) -> bool:
+        dx, dy = bx - ax, by - ay
+        t = max(0, min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)))
+        return (x - ax - t * dx) ** 2 + (y - ay - t * dy) ** 2 <= radius ** 2
+
+    for row in range(working_size):
+        y = (row + 0.5) * 64 / working_size
+        for column in range(working_size):
+            x = (column + 0.5) * 64 / working_size
+            dx = max(12 - x, x - 52, 0)
+            dy = max(12 - y, y - 52, 0)
+            if dx * dx + dy * dy > 12 ** 2:
+                continue
+            color = dark
+            # Terminal prompt, followed by two queued lines.
+            if capsule(x, y, 15, 17, 24, 24, 2.8) or capsule(x, y, 24, 24, 15, 31, 2.8):
+                color = mint
+            elif capsule(x, y, 33, 30, 47, 30, 2.8):
+                color = white
+            elif capsule(x, y, 16, 43, 40, 43, 2.5):
+                color = white
+            elif capsule(x, y, 16, 52, 34, 52, 2.5):
+                color = muted
+            offset = (row * working_size + column) * 4
+            pixels[offset : offset + 4] = bytes(color)
+
     data = bytearray(size * size * 4)
-
-    def set_px(x: int, y: int, color: tuple[int, int, int, int]) -> None:
-        if 0 <= x < size and 0 <= y < size:
-            i = (y * size + x) * 4
-            data[i : i + 4] = bytes(color)
-
-    def rounded_rect(x0: int, y0: int, x1: int, y1: int, radius: int, color: tuple[int, int, int, int]) -> None:
-        for y in range(y0, y1):
-            for x in range(x0, x1):
-                dx = max(x0 + radius - x, 0, x - (x1 - radius - 1))
-                dy = max(y0 + radius - y, 0, y - (y1 - radius - 1))
-                if dx * dx + dy * dy <= radius * radius:
-                    set_px(x, y, color)
-
-    rounded_rect(0, 0, size, size, size // 5, (18, 48, 40, 255))
-    for row in range(3):
-        y = size * (4 + 4 * row) // 18
-        height = max(1, size // 9)
-        color = (116, 234, 176, 255) if row == 0 else (228, 248, 239, 255)
-        rounded_rect(size // 5, y, size // 3, y + height, height // 3, color)
-        rounded_rect(size * 2 // 5, y, size * (14 - row) // 18, y + height, height // 3, color)
+    for y in range(size):
+        for x in range(size):
+            samples = [
+                (py * working_size + px) * 4
+                for py in range(y * scale, (y + 1) * scale)
+                for px in range(x * scale, (x + 1) * scale)
+            ]
+            opaque = [offset for offset in samples if pixels[offset + 3]]
+            if opaque:
+                index = (y * size + x) * 4
+                color = [round(sum(pixels[offset + channel] for offset in opaque) / len(opaque)) for channel in range(3)]
+                data[index : index + 4] = bytes([*color, round(255 * len(opaque) / len(samples))])
     return data
 
 

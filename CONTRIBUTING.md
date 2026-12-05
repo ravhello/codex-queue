@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping improve Claude + Codex Queue. Small, focused pull requests
+Thanks for helping improve Codex Queue. Small, focused pull requests
 are preferred because this project interacts with local AI sessions and must
 avoid sending prompts unexpectedly.
 
@@ -19,8 +19,8 @@ The application targets Windows with WSL. Its Python runtime has no third-party
 dependencies.
 
 ```bash
-git clone https://github.com/ravhello/claude-codex-queue.git
-cd claude-codex-queue
+git clone https://github.com/ravhello/codex-queue.git
+cd codex-queue
 python3 -m unittest discover -s tests -v
 ```
 

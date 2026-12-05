@@ -11,19 +11,17 @@ body:
   - type: input
     id: version
     attributes:
-      label: Claude + Codex Queue version
-      placeholder: "0.2.1"
+      label: Codex Queue version
+      placeholder: "0.4.0"
     validations:
       required: true
   - type: dropdown
-    id: provider
+    id: source
     attributes:
       label: Session source
       options:
-        - Claude Code in VS Code
-        - Claude Desktop Code session
-        - Claude Code over Remote SSH
         - Codex App
+        - Codex CLI
         - CLI or packaging
         - Other
     validations:
@@ -32,12 +30,11 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: Include Windows, WSL, Python, Claude CLI, and Codex CLI versions when relevant.
+      description: Include Windows, WSL, Python, and Codex CLI versions when relevant.
       placeholder: |
         Windows:
         WSL distribution:
         Python:
-        Claude CLI:
         Codex CLI:
     validations:
       required: true

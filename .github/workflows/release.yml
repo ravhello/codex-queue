@@ -19,7 +19,7 @@ jobs:
           python-version: "3.14"
       - name: Verify tag matches package version
         run: |
-          package_version="$(python -c 'from claude_codex_queue import __version__; print(__version__)')"
+          package_version="$(python -c 'from codex_queue import __version__; print(__version__)')"
           test "v${package_version}" = "${GITHUB_REF_NAME}"
       - name: Test
         run: python -m unittest discover -s tests -v
@@ -37,5 +37,5 @@ jobs:
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
             gh release upload "${GITHUB_REF_NAME}" dist/* --clobber
           else
-            gh release create "${GITHUB_REF_NAME}" dist/* --title "Claude + Codex Queue ${GITHUB_REF_NAME}" --generate-notes
+            gh release create "${GITHUB_REF_NAME}" dist/* --title "Codex Queue ${GITHUB_REF_NAME}" --generate-notes
           fi

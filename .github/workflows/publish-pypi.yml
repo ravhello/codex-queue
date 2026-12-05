@@ -40,7 +40,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/p/claude-codex-queue
+      url: https://pypi.org/p/codex-queue
     permissions:
       id-token: write
     steps:

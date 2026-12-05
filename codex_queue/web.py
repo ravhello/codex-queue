@@ -1,5 +1,4 @@
 from __future__ import annotations
-
 import argparse
 import copy
 import json
@@ -15,17 +14,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
-
 from . import __version__, app
-
-
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 ASSET_DIR = Path(__file__).resolve().parent / "assets"
-FAVICON_PATH = ASSET_DIR / "claude-codex-queue.ico"
-FAVICON_PNG_PATH = ASSET_DIR / "claude-codex-queue-32.png"
-RUNNER_MODULES = ("claude_codex_queue", "claude_vscode_queue")
-
-
+FAVICON_PATH = ASSET_DIR / "codex-queue.ico"
+FAVICON_PNG_PATH = ASSET_DIR / "codex-queue-32.png"
+RUNNER_MODULES = ("codex_queue",)
 def split_messages(raw: str) -> list[str]:
     messages: list[str] = []
     buffer: list[str] = []
@@ -44,7 +38,7 @@ def split_messages(raw: str) -> list[str]:
 
 
 def chat_to_dict(chat: app.Chat) -> dict[str, Any]:
-    last_user_message = chat.last_user_message or chat.last_prompt
+    last_user_message = chat.last_user_message
     logical_session_id = chat.logical_session_id or chat.session_id
     return {
         "provider": chat.provider,
@@ -54,7 +48,6 @@ def chat_to_dict(chat: app.Chat) -> dict[str, Any]:
         "short_id": logical_session_id[:8],
         "title": chat.title,
         "cwd": chat.cwd,
-        "permission_mode": chat.permission_mode,
         "model": chat.model,
         "effort_level": chat.effort_level,
         "sandbox_mode": chat.sandbox_mode,
@@ -70,12 +63,8 @@ def chat_to_dict(chat: app.Chat) -> dict[str, Any]:
         "source": chat.source,
         "source_key": chat.source_key,
         "can_queue": chat.can_queue,
-        "remote_kind": chat.remote_kind,
-        "remote_host": chat.remote_host,
-        "remote_cwd": chat.remote_cwd,
-        "remote_uri": chat.remote_uri,
         "account_key": chat.account_key,
-        "account_short_key": chat.account_key[:8] if chat.account_key else None,
+        "account_short_key": chat.account_key.removeprefix("codex:")[:8] if chat.account_key else None,
         "account_label": chat.account_label,
         "account_status": chat.account_status,
         "account_copies": list(chat.account_copies),
@@ -108,9 +97,8 @@ def auto_continue_payload(
 
 
 class WebState:
-    def __init__(self, paths: app.Paths, claude_exe: Path | None, codex_exe: Path | None = None):
+    def __init__(self, paths: app.Paths, codex_exe: Path | None):
         self.paths = paths
-        self.claude_exe = claude_exe
         self.codex_exe = codex_exe
         self.runner: subprocess.Popen[str] | None = None
         self.runner_log = paths.state_dir / "visual-runner.log"
@@ -121,21 +109,17 @@ class WebState:
         self._chats_refreshing = False
         self._chats_refresh_started_at = 0.0
         self._chats_generation = 0
-        self._chats_desktop_signature = app.claude_desktop_change_signature(paths)
-        self._version_cache: str | None = None
-        self._version_cache_at = 0.0
         self._codex_version_cache: str | None = None
         self._codex_version_cache_at = 0.0
         self._account_sync_stop = threading.Event()
         self._account_sync_thread: threading.Thread | None = None
         self._account_sync_poll_seconds = 10.0
-        self._account_sync_full_poll_seconds = 60.0
         self._account_sync_last_check_at: str | None = None
-        self._account_sync_last_full_check_at: str | None = None
         self._account_sync_cycle_started_at: str | None = None
         self._account_sync_last_duration_seconds: float | None = None
         self._account_sync_last_error: str | None = None
         self._account_sync_last_result: dict[str, Any] = {}
+        self._runner_paused = False
         self._runner_monitor_stop = threading.Event()
         self._runner_monitor_thread: threading.Thread | None = None
         self._runner_monitor_poll_seconds = 5.0
@@ -148,12 +132,9 @@ class WebState:
     def refresh_account_dashboard_cache(self) -> dict[str, Any]:
         try:
             snapshot = {
-                "active_account": app.active_desktop_account_public(self.paths),
-                "active_claude_code_account": app.account_public_dict(app.active_claude_account(self.paths)),
                 "active_codex_account": app.account_public_dict(app.active_codex_account(self.paths)),
                 "account_index": app.account_index_public(self.paths),
                 "account_limits": app.account_limit_overview(self.paths),
-                "claude_profiles": app.claude_profile_overview(self.paths),
             }
         except Exception as exc:
             with self.lock:
@@ -176,34 +157,25 @@ class WebState:
             sys.executable,
             "-u",
             "-m",
-            "claude_codex_queue",
-            "--windows-home",
-            str(self.paths.windows_home),
+            "codex_queue",
             "--state-dir",
             str(self.paths.state_dir),
         ]
-        if self.claude_exe is not None:
-            command.extend(["--claude", str(self.claude_exe)])
         if self.codex_exe is not None:
             command.extend(["--codex", str(self.codex_exe)])
         return command
 
     def process_command(self, pid: int) -> str | None:
+        if pid <= 0 or os.name == "nt":
+            # Windows runners are managed through their owned Popen handle.
+            return None
         try:
-            raw = Path("/proc") / str(pid) / "cmdline"
-            text = raw.read_bytes().replace(b"\x00", b" ").decode("utf-8", errors="replace").strip()
+            return Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
         except OSError:
             return None
-        return text or None
 
     def process_running(self, pid: int) -> bool:
-        if pid <= 0:
-            return False
-        try:
-            os.kill(pid, 0)
-        except OSError:
-            return False
-        return True
+        return bool(self.process_command(pid))
 
     def command_is_runner_for_state(self, command: str | None) -> bool:
         if not command:
@@ -282,201 +254,55 @@ class WebState:
             "command": command,
             "log_path": str(self.runner_log),
             "log_tail": tail,
-            "automatic": automatic,
+            "automatic": automatic and not self._runner_paused,
             "automatic_poll_seconds": automatic_poll_seconds,
             "automatic_last_check_at": automatic_last_check_at,
             "automatic_last_error": automatic_last_error,
         }
 
-    def quick_chats(self) -> list[app.Chat]:
-        desktop_chats = app.discover_claude_windows_app_sessions(
-            self.paths,
-            sync_accounts=False,
-            active_only=False,
-        )
-        tombstones = app.desktop_tombstoned_session_ids(self.paths)
-        desktop_chats = [chat for chat in desktop_chats if chat.session_id not in tombstones]
-        claude_chats = app.annotate_chats_with_accounts(
-            self.paths,
-            app.merge_claude_chat_sources([], desktop_chats),
-        )
-        with self.lock:
-            codex_chats = [
-                chat for chat in self._chats_cache if chat.provider == app.PROVIDER_CODEX
-            ]
-        return sorted(claude_chats + codex_chats, key=app.chat_sort_key, reverse=True)
-
-    def merge_cached_and_quick_chats(
-        self,
-        cached: list[app.Chat],
-        quick: list[app.Chat],
-    ) -> list[app.Chat]:
-        try:
-            tombstones = app.desktop_tombstoned_session_ids(self.paths)
-        except app.StateFileError:
-            tombstones = set()
-        cached_claude = [
-            chat
-            for chat in cached
-            if chat.provider == app.PROVIDER_CLAUDE and chat.session_id not in tombstones
-        ]
-        quick_claude = [
-            chat
-            for chat in quick
-            if chat.provider == app.PROVIDER_CLAUDE and chat.session_id not in tombstones
-        ]
-        merged_claude = app.merge_claude_chat_sources(cached_claude, quick_claude)
-        codex_by_session = {
-            chat.session_id: chat
-            for chat in cached
-            if chat.provider == app.PROVIDER_CODEX
-        }
-        codex_by_session.update(
-            {
-                chat.session_id: chat
-                for chat in quick
-                if chat.provider == app.PROVIDER_CODEX
-            }
-        )
-        return sorted(
-            merged_claude + list(codex_by_session.values()),
-            key=app.chat_sort_key,
-            reverse=True,
-        )
-
     def refresh_chats_background(self) -> None:
-        now = time.monotonic()
-        started_signature = app.claude_desktop_change_signature(self.paths)
         with self.lock:
             if self._chats_refreshing:
                 return
             self._chats_refreshing = True
-            self._chats_refresh_started_at = now
             generation = self._chats_generation
 
         def worker() -> None:
+            tasks = None
             try:
-                chats = app.discover_agent_chats(
-                    self.paths,
-                    sync_desktop_accounts=False,
-                    active_desktop_only=False,
-                )
-            except Exception:
-                chats = []
-            finished_signature = app.claude_desktop_change_signature(self.paths)
-            retry = False
-            with self.lock:
-                if generation != self._chats_generation:
+                tasks = app.discover_agent_chats(self.paths, self.codex_exe)
+            except (OSError, ValueError):
+                pass
+            finally:
+                with self.lock:
                     self._chats_refreshing = False
-                    self._chats_refresh_started_at = 0.0
-                    retry = True
-                elif finished_signature != started_signature:
-                    self._chats_generation += 1
-                    self._chats_desktop_signature = finished_signature
-                    self._chats_cache_at = 0.0
-                    self._chats_refreshing = False
-                    self._chats_refresh_started_at = 0.0
-                    retry = True
-                else:
-                    if chats:
-                        self._chats_cache = chats
+                    retry = generation != self._chats_generation
+                    if tasks is not None and not retry:
+                        self._chats_cache = tasks
                         self._chats_cache_at = time.monotonic()
-                    self._chats_refreshing = False
-                    self._chats_refresh_started_at = 0.0
-            if retry:
-                self.refresh_chats_background()
+                if retry:
+                    self.refresh_chats_background()
 
-        threading.Thread(target=worker, daemon=True).start()
+        threading.Thread(target=worker, name="codex-queue-discovery", daemon=True).start()
 
     def chats(self, max_age_seconds: int = 15) -> list[app.Chat]:
-        now = time.monotonic()
-        signature = app.claude_desktop_change_signature(self.paths)
-        signature_changed = False
+        if max_age_seconds == 0:
+            return app.discover_agent_chats(self.paths, self.codex_exe)
         with self.lock:
-            if signature != self._chats_desktop_signature:
-                signature_changed = True
-                self._chats_generation += 1
-                self._chats_desktop_signature = signature
-                self._chats_cache_at = 0.0
-            generation = self._chats_generation
-            if (
-                not signature_changed
-                and self._chats_cache
-                and now - self._chats_cache_at < max_age_seconds
-            ):
-                return list(self._chats_cache)
-            cached = list(self._chats_cache)
-            refreshing = self._chats_refreshing
-            cache_invalidated = bool(cached) and self._chats_cache_at <= 0.0
-        if cached:
-            quick_merged = False
-            if signature_changed or cache_invalidated:
-                try:
-                    quick = self.quick_chats()
-                    cached = self.merge_cached_and_quick_chats(cached, quick)
-                    quick_merged = True
-                except Exception:
-                    pass
-                with self.lock:
-                    if generation == self._chats_generation:
-                        self._chats_cache = cached
-                        if quick_merged:
-                            self._chats_cache_at = now
-            if not refreshing:
-                self.refresh_chats_background()
-            return cached
-        try:
-            chats = self.quick_chats()
-        except Exception:
-            chats = []
-        with self.lock:
-            if chats and generation == self._chats_generation:
-                self._chats_cache = chats
-                self._chats_cache_at = time.monotonic()
-        self.refresh_chats_background()
-        return list(chats)
+            fresh = time.monotonic() - self._chats_cache_at < max_age_seconds
+        if not fresh:
+            self.refresh_chats_background()
+        return self.cached_chats()
 
     def cached_chats(self) -> list[app.Chat]:
         with self.lock:
             return list(self._chats_cache)
 
     def invalidate_chats(self) -> None:
-        signature = app.claude_desktop_change_signature(self.paths)
         with self.lock:
-            self._chats_generation += 1
-            self._chats_desktop_signature = signature
             self._chats_cache_at = 0.0
-
-    def claude_version(self, max_age_seconds: int = 300) -> str | None:
-        if self.claude_exe is None:
-            return None
-        now = time.monotonic()
-        with self.lock:
-            if self._version_cache is not None and now - self._version_cache_at < max_age_seconds:
-                return self._version_cache
-        try:
-            command = [str(self.claude_exe), "--version"]
-            if app.is_wsl() and app.codex_executable_is_windows(self.claude_exe):
-                command = app.local_windows_hidden_command(
-                    [app.local_to_windows_path(self.claude_exe), "--version"]
-                )
-            result = subprocess.run(
-                command,
-                cwd=PROJECT_ROOT,
-                text=True,
-                capture_output=True,
-                timeout=30,
-                **app.background_process_kwargs(),
-            )
-            version = (result.stdout or result.stderr).strip()
-        except subprocess.TimeoutExpired:
-            version = "verifica versione non disponibile"
-        except (OSError, subprocess.SubprocessError):
-            version = "verifica versione non riuscita"
-        with self.lock:
-            self._version_cache = version
-            self._version_cache_at = now
-        return version
+            self._chats_generation += 1
+        self.refresh_chats_background()
 
     def codex_version(self, max_age_seconds: int = 300) -> str | None:
         if self.codex_exe is None:
@@ -497,107 +323,34 @@ class WebState:
             self._codex_version_cache_at = now
         return version
 
-    def sync_linked_accounts_once(self, *, include_claude_transcripts: bool = True) -> dict[str, Any]:
+    def sync_linked_accounts_once(self) -> dict[str, Any]:
         started = time.monotonic()
         with self.lock:
             self._account_sync_cycle_started_at = app.now_utc()
         results: dict[str, Any] = {}
         errors: list[str] = []
-        changed = False
-        if include_claude_transcripts:
-            profile_runtime = app.ensure_claude_multi_instance_profiles_running(self.paths)
-            results["claude_profiles"] = profile_runtime
-            errors.extend(
-                f"Profili Claude: {app.public_error_message(error, 'Avvio automatico non riuscito.')}"
-                for error in profile_runtime.get("errors", [])
-                if error
-            )
         try:
-            claude = app.sync_claude_desktop_accounts(
-                self.paths,
-                include_transcripts=include_claude_transcripts,
-            )
-            results["claude"] = claude
-            changed = any(
-                int(claude.get(key) or 0) > 0
-                for key in [
-                    "created",
-                    "transcripts_created",
-                    "updated",
-                    "repaired",
-                    "deduped",
-                    "archived",
-                    "unarchived",
-                    "deleted",
-                    "removed",
-                    "artifacts_created",
-                    "artifacts_updated",
-                    "artifacts_deleted",
-                    "artifacts_removed",
-                    "code_artifact_copies_created",
-                    "code_artifact_transcripts_created",
-                ]
-            )
-            errors.extend(
-                app.public_error_message(error, "Replica artefatto Claude non riuscita.")
-                for error in claude.get("code_artifact_errors", [])
-                if error
-            )
-            errors.extend(
-                app.public_error_message(error, "Inventario account Claude non coerente.")
-                for error in claude.get("inventory_errors", [])
-                if error
-            )
+            results["codex"] = app.sync_codex_linked_threads(self.paths)
+            errors.extend(app.public_error_message(err) for err in results["codex"].get("errors", []))
+            if results["codex"].get("updated") or results["codex"].get("deleted"):
+                self.invalidate_chats()
         except Exception as exc:
-            errors.append(f"Claude: {app.public_error_message(exc, 'Sincronizzazione non riuscita.')}")
+            errors.append(app.public_error_message(exc))
         try:
-            codex = app.sync_codex_linked_threads(self.paths)
-            results["codex"] = codex
-            changed = changed or int(codex.get("updated") or 0) > 0 or int(codex.get("deleted") or 0) > 0
-            errors.extend(
-                app.public_error_message(error, "Sincronizzazione Codex non riuscita.")
-                for error in codex.get("errors", [])
-                if error
+            results["limits"] = app.refresh_account_limits(
+                self.paths, self.codex_exe, chats=self.cached_chats(), allow_codex_live=False,
             )
+            errors.extend(results["limits"].get("errors", []))
+            self.refresh_account_dashboard_cache()
         except Exception as exc:
-            errors.append(f"Codex: {app.public_error_message(exc, 'Sincronizzazione non riuscita.')}")
-
-        try:
-            limits = app.refresh_account_limits(
-                self.paths,
-                self.codex_exe,
-                chats=self.cached_chats(),
-                force=False,
-                allow_codex_live=False,
-            )
-            results["limits"] = limits
-            errors.extend(error for error in limits.get("errors", []) if isinstance(error, str) and error)
-        except Exception as exc:
-            errors.append(f"Limiti: {app.public_error_message(exc, 'Aggiornamento non riuscito.')}")
-
-        dashboard_snapshot = self.refresh_account_dashboard_cache()
-        if not dashboard_snapshot:
-            with self.lock:
-                dashboard_error = self._account_dashboard_cache_error
-            if dashboard_error:
-                errors.append(f"Dashboard account: {dashboard_error}")
-
+            errors.append(app.public_error_message(exc))
         with self.lock:
             self._account_sync_last_check_at = app.now_utc()
-            if include_claude_transcripts:
-                self._account_sync_last_full_check_at = self._account_sync_last_check_at
             self._account_sync_cycle_started_at = None
-            self._account_sync_last_duration_seconds = round(time.monotonic() - started, 3)
-            self._account_sync_last_error = " | ".join(errors) if errors else None
+            self._account_sync_last_duration_seconds = time.monotonic() - started
+            self._account_sync_last_error = " | ".join(errors) or None
             self._account_sync_last_result = results
-        if changed:
-            self.invalidate_chats()
-        return {
-            **results,
-            "changed": changed,
-            "errors": errors,
-            "full_scan": include_claude_transcripts,
-        }
+        return results
 
     def account_sync_status(self) -> dict[str, Any]:
         with self.lock:
@@ -605,9 +358,7 @@ class WebState:
             return {
                 "running": bool(thread and thread.is_alive()),
                 "poll_seconds": self._account_sync_poll_seconds,
-                "full_poll_seconds": self._account_sync_full_poll_seconds,
                 "last_check_at": self._account_sync_last_check_at,
-                "last_full_check_at": self._account_sync_last_full_check_at,
                 "cycle_started_at": self._account_sync_cycle_started_at,
                 "in_progress": self._account_sync_cycle_started_at is not None,
                 "last_duration_seconds": self._account_sync_last_duration_seconds,
@@ -615,64 +366,20 @@ class WebState:
                 "last_result": self._account_sync_last_result,
             }
 
-    def wait_for_account_sync_trigger(
-        self,
-        wait_seconds: float,
-        signature: tuple[str, ...],
-    ) -> tuple[bool, tuple[str, ...]]:
-        deadline = time.monotonic() + max(0.0, wait_seconds)
-        while not self._account_sync_stop.is_set():
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return False, signature
-            if self._account_sync_stop.wait(min(1.0, remaining)):
-                return True, signature
-            current = app.claude_desktop_change_signature(self.paths)
-            if current != signature:
-                return False, current
-        return True, signature
-
-    def start_account_sync_monitor(
-        self,
-        poll_seconds: float = 10.0,
-        full_poll_seconds: float = 60.0,
-    ) -> dict[str, Any]:
+    def start_account_sync_monitor(self, poll_seconds: float = 10.0) -> dict[str, Any]:
         with self.lock:
-            if self._account_sync_thread is not None and self._account_sync_thread.is_alive():
+            if self._account_sync_thread and self._account_sync_thread.is_alive():
                 return self.account_sync_status()
-            self._account_sync_poll_seconds = max(1.0, float(poll_seconds))
-            self._account_sync_full_poll_seconds = max(
-                self._account_sync_poll_seconds,
-                float(full_poll_seconds),
-            )
+            self._account_sync_poll_seconds = max(1.0, poll_seconds)
             self._account_sync_stop.clear()
 
             def worker() -> None:
-                next_full_at = 0.0
-                signature = app.claude_desktop_change_signature(self.paths)
                 while not self._account_sync_stop.is_set():
-                    cycle_started = time.monotonic()
-                    full_scan = cycle_started >= next_full_at
-                    result = self.sync_linked_accounts_once(include_claude_transcripts=full_scan)
-                    if full_scan:
-                        next_full_at = time.monotonic() + self._account_sync_full_poll_seconds
-                    signature = app.claude_desktop_change_signature(self.paths)
-                    elapsed = time.monotonic() - cycle_started
-                    claude_result = result.get("claude") if isinstance(result.get("claude"), dict) else {}
-                    confirmation_due = (
-                        int(claude_result.get("pending_deletions") or 0) > 0
-                        or int(claude_result.get("pending_artifact_deletions") or 0) > 0
-                    )
-                    wait_seconds = 1.0 if confirmation_due else max(0.05, self._account_sync_poll_seconds - elapsed)
-                    stopped, signature = self.wait_for_account_sync_trigger(wait_seconds, signature)
-                    if stopped:
-                        break
+                    self.sync_linked_accounts_once()
+                    self.chats()
+                    self._account_sync_stop.wait(self._account_sync_poll_seconds)
 
-            self._account_sync_thread = threading.Thread(
-                target=worker,
-                name="claude-codex-account-sync",
-                daemon=True,
-            )
+            self._account_sync_thread = threading.Thread(target=worker, name="codex-queue-accounts", daemon=True)
             self._account_sync_thread.start()
         return self.account_sync_status()
 
@@ -684,11 +391,15 @@ class WebState:
             thread.join(timeout=5)
         return self.account_sync_status()
 
-    def start_runner(self, poll_seconds: int = 60) -> dict[str, Any]:
+    def start_runner(self, poll_seconds: int = 60, *, manual: bool = True) -> dict[str, Any]:
         existing = self.runner_status()
         if existing["running"]:
             return existing
         with self.lock:
+            if manual:
+                self._runner_paused = False
+            elif self._runner_paused:
+                return self.runner_status()
             if self.runner is not None and self.runner.poll() is None:
                 return self.runner_status()
             self.runner_log.parent.mkdir(parents=True, exist_ok=True)
@@ -700,6 +411,12 @@ class WebState:
                 self.runner = subprocess.Popen(
                     command,
                     cwd=PROJECT_ROOT,
+                    env={
+                        **os.environ,
+                        "PYTHONIOENCODING": "utf-8",
+                        "CODEX_HOME": str(self.paths.codex_home),
+                        "CODEX_QUEUE_WINDOWS_HOME": str(self.paths.windows_home),
+                    },
                     stdout=log_handle,
                     stderr=subprocess.STDOUT,
                     text=True,
@@ -713,9 +430,10 @@ class WebState:
 
     def queue_requires_runner(self) -> bool:
         queue = app.load_queue(self.paths.queue_file)
-        return bool(
+        recovery = app.active_recovery(queue)
+        return not recovery.get("blocked") if recovery else bool(
             app.pending_items(queue)
-            or app.active_recovery(queue)
+            or any(item.get("status") == "running" for item in queue["items"])
             or app.active_auto_continue(queue)
         )
 
@@ -726,7 +444,7 @@ class WebState:
             requires_runner = self.queue_requires_runner()
             status = self.runner_status()
             if requires_runner and not status["running"]:
-                status = self.start_runner()
+                status = self.start_runner(manual=False)
                 if not status["running"] and status.get("exit_code") not in {None, 0}:
                     error = f"Runner terminato con codice {status['exit_code']}"
         except Exception as exc:
@@ -752,7 +470,7 @@ class WebState:
 
             self._runner_monitor_thread = threading.Thread(
                 target=worker,
-                name="claude-codex-runner-monitor",
+                name="codex-queue-runner-monitor",
                 daemon=True,
             )
             self._runner_monitor_thread.start()
@@ -768,6 +486,7 @@ class WebState:
 
     def stop_runner(self) -> dict[str, Any]:
         with self.lock:
+            self._runner_paused = True
             proc = self.runner
             if proc is not None and proc.poll() is None:
                 proc.terminate()
@@ -796,6 +515,9 @@ class QueueRequestHandler(BaseHTTPRequestHandler):
         return
 
     def do_GET(self) -> None:
+        if not self.valid_host():
+            self.send_error(HTTPStatus.FORBIDDEN)
+            return
         parsed = urlparse(self.path)
         try:
             if parsed.path == "/":
@@ -846,8 +568,18 @@ class QueueRequestHandler(BaseHTTPRequestHandler):
             )
 
     def do_POST(self) -> None:
+        if not self.valid_host():
+            self.send_error(HTTPStatus.FORBIDDEN)
+            return
         parsed = urlparse(self.path)
         try:
+            if self.headers.get("Content-Type", "").split(";", 1)[0].strip() != "application/json":
+                self.send_json({"error": "Expected application/json."}, HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
+                return
+            origin = self.headers.get("Origin")
+            if origin is not None and origin != f"http://{self.headers.get('Host')}":
+                self.send_json({"error": "Invalid origin."}, HTTPStatus.FORBIDDEN)
+                return
             payload = self.read_json()
             if parsed.path == "/api/add":
                 self.send_json(self.api_add(payload))
@@ -857,8 +589,6 @@ class QueueRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(self.api_reset(payload))
             elif parsed.path == "/api/check-settings":
                 self.send_json(self.api_check_settings(payload))
-            elif parsed.path == "/api/run-once":
-                self.send_json(self.api_run_once(payload))
             elif parsed.path == "/api/auto-continue":
                 self.send_json(self.api_auto_continue(payload))
             elif parsed.path == "/api/transfer-chat":
@@ -875,8 +605,13 @@ class QueueRequestHandler(BaseHTTPRequestHandler):
                 HTTPStatus.INTERNAL_SERVER_ERROR,
             )
 
+    def valid_host(self) -> bool:
+        return self.headers.get("Host", "").split(":")[0].lower() in {"localhost", "127.0.0.1"}
+
     def read_json(self) -> dict[str, Any]:
         length = int(self.headers.get("content-length") or 0)
+        if not 0 <= length <= 2 * 1024 * 1024:
+            raise ValueError("Request body exceeds the allowed size.")
         if not length:
             return {}
         data = self.rfile.read(length)
@@ -923,38 +658,18 @@ class QueueRequestHandler(BaseHTTPRequestHandler):
             return
 
     def api_doctor(self) -> dict[str, Any]:
-        chats = self.state.cached_chats()
-        if not chats:
-            chats = self.state.chats()
-        version = self.state.claude_version()
-        codex_version = self.state.codex_version()
-        account_dashboard = self.state.account_dashboard_snapshot()
-        claude_chats = [chat for chat in chats if chat.provider == app.PROVIDER_CLAUDE]
-        codex_chats = [chat for chat in chats if chat.provider == app.PROVIDER_CODEX]
+        tasks = self.state.chats()
+        snapshot = self.state.account_dashboard_snapshot()
         return {
             "app_version": __version__,
-            "windows_home": str(self.state.paths.windows_home),
-            "claude_home": str(self.state.paths.claude_home),
-            "state_dir": str(self.state.paths.state_dir),
-            "queue_file": str(self.state.paths.queue_file),
-            "claude_exe": str(self.state.claude_exe) if self.state.claude_exe else None,
-            "claude_version": version,
-            "codex_home": str(self.state.paths.codex_home),
             "codex_exe": str(self.state.codex_exe) if self.state.codex_exe else None,
-            "codex_version": codex_version,
-            "codex_background_access": "passive",
-            "chat_count": len(chats),
-            "claude_chat_count": len(claude_chats),
-            "codex_chat_count": len(codex_chats),
-            "queueable_chat_count": len([chat for chat in chats if chat.can_queue]),
-            "sources": sorted({chat.source for chat in chats}),
+            "codex_version": self.state.codex_version(),
+            "codex_chat_count": len(tasks),
+            "queueable_chat_count": sum(task.can_queue for task in tasks),
             "local_time": app.now_utc(),
-            "active_account": account_dashboard.get("active_account"),
-            "active_claude_code_account": account_dashboard.get("active_claude_code_account"),
-            "active_codex_account": account_dashboard.get("active_codex_account"),
-            "account_index": account_dashboard.get("account_index") or {"accounts": []},
-            "account_limits": account_dashboard.get("account_limits") or {"accounts": []},
-            "claude_profiles": account_dashboard.get("claude_profiles") or {"profiles": []},
+            "active_codex_account": snapshot.get("active_codex_account"),
+            "account_index": snapshot.get("account_index") or {"accounts": []},
+            "account_limits": snapshot.get("account_limits") or {"accounts": []},
             "account_sync": self.state.account_sync_status(),
             "runner": self.state.runner_status(),
         }
@@ -1020,6 +735,8 @@ class QueueRequestHandler(BaseHTTPRequestHandler):
         if not item_id:
             raise ValueError("ID mancante.")
         queue = app.load_queue(self.state.paths.queue_file)
+        if any(item.get("id") == item_id and item.get("status") == "running" for item in queue["items"]):
+            raise ValueError("Il messaggio e' in esecuzione.")
         before = len(queue.get("items", []))
         queue["items"] = [item for item in queue.get("items", []) if item.get("id") != item_id]
         app.save_queue(self.state.paths.queue_file, queue)
@@ -1043,6 +760,10 @@ class QueueRequestHandler(BaseHTTPRequestHandler):
                 item["last_error"] = None
                 item["not_before"] = None
                 changed += 1
+        recovery = app.active_recovery(queue)
+        if recovery and recovery.get("blocked") and item_id == recovery.get("source_item_id"):
+            recovery["blocked"] = False
+            recovery["last_error"] = None
         app.save_queue(self.state.paths.queue_file, queue)
         return {
             "reset": changed,
@@ -1067,30 +788,6 @@ class QueueRequestHandler(BaseHTTPRequestHandler):
                 diffs = app.compare_fingerprints(item["fingerprint"], app.settings_fingerprint(self.state.paths, chat))
             results.append({"id": item.get("id"), "ok": not diffs, "diffs": diffs})
         return {"results": results}
-
-    def api_run_once(self, payload: dict[str, Any]) -> dict[str, Any]:
-        dry_run = bool(payload.get("dry_run", True))
-        command = self.state.base_command() + ["run", "--once"]
-        if dry_run:
-            command.append("--dry-run")
-        result = subprocess.run(
-            command,
-            cwd=PROJECT_ROOT,
-            text=True,
-            capture_output=True,
-            timeout=120,
-            **app.background_process_kwargs(),
-        )
-        queue = app.load_queue(self.state.paths.queue_file)
-        return {
-            "returncode": result.returncode,
-            "stdout": result.stdout,
-            "stderr": result.stderr,
-            "items": queue.get("items", []),
-            "recovery": app.active_recovery(queue),
-            **auto_continue_payload(queue),
-            "summary": queue_summary(queue),
-        }
 
     def api_auto_continue(self, payload: dict[str, Any]) -> dict[str, Any]:
         enabled = bool(payload.get("enabled"))
@@ -1183,24 +880,10 @@ class QueueRequestHandler(BaseHTTPRequestHandler):
             "source": chat.source,
             "provider": chat.provider,
             "jsonl_path": str(chat.jsonl_path),
-            "prompt": "Try again" if app.claude_item_is_desktop(execution_fields) else app.RECOVERY_PROMPT,
-            "action": (
-                "claude_try_again"
-                if app.claude_item_is_desktop(execution_fields)
-                else "codex_inspect"
-                if chat.provider == app.PROVIDER_CODEX
-                else "continue_interrupted"
-            ),
-            "recovery_prompt_preview": (
-                "Try again"
-                if app.claude_item_is_desktop(execution_fields)
-                else "Analisi automatica del turno"
-                if chat.provider == app.PROVIDER_CODEX
-                else app.RECOVERY_PROMPT
-            ),
+            "prompt": app.RECOVERY_PROMPT,
+            "action": "codex_inspect",
             "recovery_followup_count": 0,
             "monitor_limit": True,
-            "persistent": app.claude_item_is_desktop(execution_fields),
             "attempts": 0,
             "actions_completed": 0,
             "not_before": not_before,
@@ -1216,7 +899,7 @@ class QueueRequestHandler(BaseHTTPRequestHandler):
         }
         app.set_auto_continue_state(queue, auto_continue)
         app.save_queue(self.state.paths.queue_file, queue)
-        runner = self.state.start_runner(60)
+        runner = self.state.start_runner(60, manual=False)
         return {
             "items": queue.get("items", []),
             "recovery": app.active_recovery(queue),
@@ -1233,14 +916,7 @@ class QueueRequestHandler(BaseHTTPRequestHandler):
         chat = app.find_chat_by_session(chats, session_id)
         if chat is None:
             raise ValueError("Chat non trovata.")
-        if chat.provider == app.PROVIDER_CODEX:
-            result = app.transfer_codex_chat_to_active_account(self.state.paths, chat)
-        else:
-            result = app.transfer_chat_to_active_desktop_account(
-                self.state.paths,
-                chat,
-                move=bool(payload.get("move")),
-            )
+        result = app.transfer_codex_chat_to_active_account(self.state.paths, chat)
         self.state.invalidate_chats()
         chats = self.state.chats(max_age_seconds=0)
         return {
@@ -1257,18 +933,18 @@ HTML = r"""<!doctype html>
   <link rel="icon" href="/favicon.ico?v=4" sizes="any">
   <link rel="shortcut icon" href="/favicon.ico?v=4">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png?v=4">
-  <title>Claude + Codex Queue</title>
+  <title>Codex Queue</title>
   <style>
     :root {
       color-scheme: light;
-      --bg: #f7f7f4;
+      --bg: #f1f5f4;
       --panel: #ffffff;
-      --ink: #202124;
-      --muted: #666b73;
-      --line: #d9d8d2;
-      --accent: #0f766e;
-      --accent-2: #7c2d12;
-      --blue: #1d4ed8;
+      --ink: #182b26;
+      --muted: #50635c;
+      --line: #ccd9d4;
+      --accent: #00684f;
+      --accent-2: #874b13;
+      --blue: #344c70;
       --danger: #b42318;
       --ok: #15803d;
       --warn: #b7791f;
@@ -1289,38 +965,47 @@ HTML = r"""<!doctype html>
       gap: 16px;
       padding: 0 20px;
       border-bottom: 1px solid var(--line);
-      background: #fbfbf8;
+      background: #182b26;
+      color: #fff;
       position: sticky;
       top: 0;
       z-index: 3;
     }
-    h1 { font-size: 17px; margin: 0; font-weight: 650; letter-spacing: 0; }
+    h1 { font-size: 18px; margin: 0; font-weight: 680; letter-spacing: 0; }
+    .brand { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+    header .status { color: #d3e6dc; }
+    header .dot.on { background: #73dfa5; }
+    button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+      outline: 2px solid #22876f;
+      outline-offset: 2px;
+    }
     h2 { font-size: 13px; margin: 0 0 10px; text-transform: uppercase; color: var(--muted); letter-spacing: 0; }
     main {
       display: grid;
       grid-template-columns: minmax(280px, 360px) minmax(420px, 1fr);
-      gap: 16px;
-      padding: 16px;
+      gap: 20px;
+      padding: 20px;
       max-width: 1420px;
       margin: 0 auto;
     }
     section {
-      background: var(--panel);
-      border: 1px solid var(--line);
-      border-radius: 8px;
-      box-shadow: var(--shadow);
+      min-width: 0;
+      border-top: 1px solid var(--line);
       padding: 14px;
     }
-    .stack { display: grid; gap: 16px; }
+    .stack { display: grid; align-content: start; min-width: 0; gap: 12px; }
+    .task-pane { background: var(--panel); border-left: 1px solid var(--line); }
     .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
     .grow { flex: 1; min-width: 160px; }
     .settings-grid {
       display: grid;
-      grid-template-columns: repeat(5, minmax(120px, 1fr));
+      grid-template-columns: repeat(4, minmax(0, 1fr));
       gap: 8px;
       margin-top: 10px;
     }
-    .chat-filters { display: grid; grid-template-columns: minmax(0, 1fr) 120px; gap: 8px; }
+    .chat-filters { margin-bottom: 8px; }
+    .queue-table { overflow-x: auto; }
+    .queue-table table { min-width: 550px; }
     .hidden { display: none !important; }
     .field-label {
       display: grid;
@@ -1540,11 +1225,12 @@ HTML = r"""<!doctype html>
     }
     .empty { color: var(--muted); padding: 18px 0; text-align: center; }
     @media (max-width: 1100px) {
-      .settings-grid { grid-template-columns: repeat(2, minmax(120px, 1fr)); }
+      .settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
     @media (max-width: 900px) {
-      main { grid-template-columns: 1fr; }
-      header { height: auto; padding: 12px 14px; align-items: flex-start; }
+      main { grid-template-columns: minmax(0, 1fr); padding: 12px; }
+      header { height: auto; padding: 12px 14px; flex-wrap: wrap; }
+      .task-pane { border-left: 0; }
     }
     @media (max-width: 480px) {
       .limit-window { grid-template-columns: minmax(0, 1fr) 96px; }
@@ -1554,7 +1240,7 @@ HTML = r"""<!doctype html>
 </head>
 <body>
   <header>
-    <h1>Claude + Codex Queue</h1>
+    <div class="brand"><img src="/favicon-32.png" alt="" width="32" height="32"><h1>Codex Queue</h1></div>
     <div class="row">
       <span class="status"><span id="runner-dot" class="dot off"></span><span id="runner-text" data-i18n="runnerStopped">Runner stopped</span></span>
       <button id="refresh-btn" data-i18n="refresh">Refresh</button>
@@ -1563,7 +1249,14 @@ HTML = r"""<!doctype html>
     </div>
   </header>
   <main>
-    <div class="stack">
+    <div class="stack task-pane">
+      <section>
+        <h2 data-i18n="chats">Tasks</h2>
+        <div class="chat-filters">
+          <input id="chat-filter" data-i18n-placeholder="filterPlaceholder" placeholder="Filter tasks" type="search">
+        </div>
+        <div id="chat-list" class="chat-list"></div>
+      </section>
       <section>
         <h2 data-i18n="environment">Environment</h2>
         <div id="doctor" class="meta" data-i18n="loading">Loading...</div>
@@ -1573,28 +1266,16 @@ HTML = r"""<!doctype html>
         <div id="limit-summary" class="limit-summary meta" data-i18n="detecting">Detecting...</div>
         <div id="limit-list" class="limit-list"></div>
       </section>
-      <section>
-        <h2 data-i18n="chats">Chats</h2>
-        <div class="chat-filters">
-          <input id="chat-filter" data-i18n-placeholder="filterPlaceholder" placeholder="Filter chats or tasks">
-          <select id="provider-filter" aria-label="Provider">
-            <option value="" data-i18n="all">All</option>
-            <option value="claude">Claude</option>
-            <option value="codex">Codex</option>
-          </select>
-        </div>
-        <div id="chat-list" class="chat-list"></div>
-      </section>
     </div>
     <div class="stack">
       <section>
         <h2 data-i18n="messages">Messages</h2>
         <textarea id="messages" spellcheck="false" data-i18n-placeholder="messagesPlaceholder" placeholder="One message or multiple messages separated by a line with only ---"></textarea>
         <div class="settings-grid">
-          <label class="field-label"><span data-i18n="model">Model</span><select id="model-select"></select></label>
+          <label class="field-label"><span data-i18n="model">Model</span><input id="model-select" autocomplete="off" spellcheck="false"></label>
           <label class="field-label"><span data-i18n="effort">Effort</span><select id="effort-select"></select></label>
-          <label id="permission-field" class="field-label"><span data-i18n="permissions">Permissions</span><select id="permission-select"></select></label>
-          <label id="approval-field" class="field-label hidden"><span data-i18n="approvals">Approvals</span><select id="approval-select"></select></label>
+          <label id="permission-field" class="field-label"><span data-i18n="sandbox">Sandbox</span><select id="permission-select"></select></label>
+          <label id="approval-field" class="field-label"><span data-i18n="approvals">Approvals</span><select id="approval-select"></select></label>
           <label class="field-label"><span data-i18n="priority">Priority</span>
             <select id="priority-select">
               <option value="100" data-i18n="priorityNormal">Normal</option>
@@ -1608,10 +1289,9 @@ HTML = r"""<!doctype html>
           <button id="add-btn" class="primary" data-i18n="addToQueue">Add to queue</button>
           <button id="check-btn" data-i18n="checkSettings">Check settings</button>
           <button id="auto-btn" class="blue" data-i18n="enableAutoContinue">Auto-continue</button>
-          <button id="transfer-btn" data-i18n="importToActiveAccount">Import into active account</button>
-          <label class="inline-check"><input id="transfer-move" type="checkbox"> <span data-i18n="removeSource">remove source</span></label>
+          <button id="transfer-btn" data-i18n="copyToActiveChatGpt">Copy to active account</button>
           <span id="selected-chat" class="meta grow" data-i18n="noChatSelected">No chat selected</span>
-          <span id="auto-feedback" class="meta auto-feedback"></span>
+          <span id="auto-feedback" class="meta auto-feedback" aria-live="polite"></span>
         </div>
       </section>
       <section>
@@ -1637,16 +1317,15 @@ HTML = r"""<!doctype html>
         stopRunner: "Stop",
         environment: "Environment",
         accountLimits: "Account limits",
-        chats: "Chats",
+        chats: "Tasks",
         messages: "Messages",
         queue: "Queue",
         logs: "Logs",
-        filterPlaceholder: "Filter chats or tasks",
+        filterPlaceholder: "Filter tasks",
         all: "All",
         messagesPlaceholder: "One message or multiple messages separated by a line with only ---",
         model: "Model",
         effort: "Effort",
-        permissions: "Permissions",
         sandbox: "Sandbox",
         approvals: "Approvals",
         priority: "Priority",
@@ -1663,9 +1342,6 @@ HTML = r"""<!doctype html>
         importToActiveAccount: "Import into active account",
         importInProgress: "Importing...",
         copyToActiveChatGpt: "Copy to active ChatGPT account",
-        moveFromOtherAccount: "Move from other account",
-        importFromOtherAccount: "Import from other account",
-        removeSource: "remove source",
         noChatSelected: "No chat selected",
         status: "Status",
         id: "ID",
@@ -1679,9 +1355,6 @@ HTML = r"""<!doctype html>
         detecting: "Detecting...",
         pcTime: "PC time",
         appVersion: "App version",
-        claudeAppAccount: "Claude app account",
-        claudeCodeCliAccount: "Claude Code CLI account",
-        simultaneousClaudeProfiles: "Simultaneous Claude profiles",
         connectedProfiles: "{count} connected",
         distinctAccounts: "{count} distinct accounts",
         ready: "ready",
@@ -1695,12 +1368,8 @@ HTML = r"""<!doctype html>
         registeredAccounts: "Registered accounts",
         accountSync: "Account sync",
         fullScan: "Full scan",
-        claudeChatReplicas: "Claude chat replicas",
-        claudeCodeArtifacts: "Claude Code artifacts",
-        claudeChats: "Claude chats",
         codexTasks: "Codex tasks",
         queueable: "Queueable",
-        claudeCli: "Claude CLI",
         codexCli: "Codex CLI",
         notFound: "not found",
         notDetected: "not detected",
@@ -1708,7 +1377,6 @@ HTML = r"""<!doctype html>
         replicaConsistent: "{accounts} accounts · {chats} chats per account · identical count and content",
         replicaFailed: "verification failed · counts: {counts}",
         countsUnavailable: "unavailable",
-        artifactStatus: "{artifacts} · private copies created: {copies}",
         waitingAuthentication: "waiting for authentication: {count}",
         synchronized: "synchronized",
         noneDetected: "none detected",
@@ -1719,19 +1387,8 @@ HTML = r"""<!doctype html>
         firstQuotaReset: "First quota reset",
         limit: "Limit",
         noFutureReset: "No future resets detected in available data.",
-        claudeStagger: "Claude 2h 30m stagger",
-        staggerNeedsTwoLogins: "two simultaneous logins required",
-        staggerReadyToStart: "two accounts ready",
-        staggerScheduleSecond: "second cycle to schedule",
-        staggerBalanced: "cycles balanced correctly",
-        staggerRebalance: "stagger imbalance to correct",
         nextWindow: "next window: {time}",
         detectedOffset: "detected offset: {minutes} min",
-        staggerNeedsTwoLoginsMessage: "Two Claude profiles must be authenticated and readable simultaneously.",
-        staggerReadyToStartMessage: "Both accounts are readable. Start the first cycle with the next real job; the second window will be calculated 2h 30m later.",
-        staggerScheduleSecondMessage: "The second account is ready: use the first available real job on it within the specified window.",
-        staggerBalancedMessage: "Cycles are already correctly staggered. At the next reset, use the first available real job.",
-        staggerRebalanceMessage: "Both cycles are active, but the stagger is not yet close to 2h 30m.",
         dataUpdated: "Data updated: {time}",
         readingAccounts: "Reading accounts...",
         waitingUsage: "Waiting for initial usage data.",
@@ -1761,7 +1418,7 @@ HTML = r"""<!doctype html>
         otherAccount: "other account: {account}",
         accountLabel: "account: {account}",
         unlinkedAccount: "unlinked account",
-        chatSetting: "Chat",
+        chatSetting: "Task",
         lastMessage: "Last message:",
         unavailable: "unavailable",
         loadingLower: "loading...",
@@ -1769,7 +1426,6 @@ HTML = r"""<!doctype html>
         viewOnly: "view-only",
         autoContinueActive: "auto-continue active",
         untitled: "Untitled",
-        nativeTryAgain: "native Try again",
         retryWithoutDuplicate: "retry without duplicate: {prompt}",
         lastMessageLower: "last message",
         inspectCodexTurn: "automatic Codex turn analysis",
@@ -1778,12 +1434,11 @@ HTML = r"""<!doctype html>
         runnerActiveLower: "runner active",
         runnerStoppedLower: "runner stopped",
         nextCheckSuffix: ", new check in {duration}",
-        lastTryAgainSuffix: ", last Try again executed {time}",
         checkSuffix: ", check in {duration}",
         untilSuffix: " until {time}",
         autoMonitoring: "Auto-continue active on {id}{title}: native monitoring{action}{wait}, {runner}.",
         autoWaitingLimit: "Auto-continue active on {id}{title}: waiting for reset plus safety margin{until}; then {action}{wait}, {runner}.",
-        autoWaitingRetry: "Auto-continue active on {id}{title}: Try again was not visible yet; no message was sent, retrying automatically, {runner}.",
+        autoWaitingRetry: "Auto-continue active on {id}{title}: no message was sent; waiting to retry, {runner}.",
         autoSending: "Auto-continue active on {id}{title}: {action} in progress, {runner}.",
         autoEnabled: "Auto-continue active on {id}{title}, {runner}.",
         autoFailed: "Auto-continue {status} on {id}{title}: {error}.",
@@ -1812,9 +1467,7 @@ HTML = r"""<!doctype html>
         recoveredMessages: "Recovered messages queued",
         runner: "Runner",
         source: "Source",
-        ideIntegrationUnused: "IDE integration: unused",
         checks: "Checks",
-        tryAgainExecuted: "Try again executed",
         lastAction: "Last action",
         sendingStarted: "Sending started",
         nextAttempt: "Next attempt",
@@ -1847,14 +1500,7 @@ HTML = r"""<!doctype html>
         autoEnabledSuccess: "Auto-continue enabled.",
         autoContinueError: "Auto-continue error: {error}",
         confirmCopyCodex: "Create a new task in the active ChatGPT/Codex account? The full context will be copied to a new ID; archive, restore and deletion will remain synchronized between the two local copies.",
-        confirmMoveClaude: "Move this chat from another account into the active Claude account?",
-        confirmImportOtherClaude: "Import this chat from another account into the active Claude account?",
-        confirmImportTranscriptClaude: "Import this chat from the local transcript into the active Claude account?",
-        artifactsSuffix: " · artifacts: {count}",
-        importCompleted: "Import completed: {status} · {title}{artifacts}",
-        missingArtifacts: "Warning: {count} artifacts have a manifest but the local file is missing.",
-        pendingClaudeArtifacts: "Claude Code artifacts waiting: {count} accounts do not yet have a valid cached credential.",
-        artifactError: "Claude Code artifact error: {error}",
+        importCompleted: "Copy completed: {status} · {title}",
         importError: "Account import error: {error}",
         runtimeChatNotFound: "Chat not found",
         runtimeChatNotFoundAuto: "Chat not found for auto-continue",
@@ -1873,16 +1519,15 @@ HTML = r"""<!doctype html>
         stopRunner: "Ferma",
         environment: "Ambiente",
         accountLimits: "Limiti account",
-        chats: "Chat",
+        chats: "Task",
         messages: "Messaggi",
         queue: "Coda",
         logs: "Log",
-        filterPlaceholder: "Filtra chat o task",
+        filterPlaceholder: "Filtra task",
         all: "Tutte",
         messagesPlaceholder: "Un messaggio oppure piu' messaggi separati da una riga con solo ---",
         model: "Modello",
         effort: "Effort",
-        permissions: "Permessi",
         sandbox: "Sandbox",
         approvals: "Approvazioni",
         priority: "Priorita'",
@@ -1899,9 +1544,6 @@ HTML = r"""<!doctype html>
         importToActiveAccount: "Importa nell'account attivo",
         importInProgress: "Importo...",
         copyToActiveChatGpt: "Copia nell'account ChatGPT attivo",
-        moveFromOtherAccount: "Sposta da altro account",
-        importFromOtherAccount: "Importa da altro account",
-        removeSource: "rimuovi sorgente",
         noChatSelected: "Nessuna chat selezionata",
         status: "Stato",
         id: "ID",
@@ -1915,9 +1557,6 @@ HTML = r"""<!doctype html>
         detecting: "Rilevamento in corso...",
         pcTime: "Ora PC",
         appVersion: "Versione app",
-        claudeAppAccount: "Account app Claude",
-        claudeCodeCliAccount: "Account CLI Claude Code",
-        simultaneousClaudeProfiles: "Profili Claude simultanei",
         connectedProfiles: "{count} collegati",
         distinctAccounts: "{count} account distinti",
         ready: "pronti",
@@ -1931,12 +1570,8 @@ HTML = r"""<!doctype html>
         registeredAccounts: "Account registrati",
         accountSync: "Sync account",
         fullScan: "Scansione completa",
-        claudeChatReplicas: "Repliche chat Claude",
-        claudeCodeArtifacts: "Artefatti Claude Code",
-        claudeChats: "Chat Claude",
         codexTasks: "Task Codex",
         queueable: "Accodabili",
-        claudeCli: "CLI Claude",
         codexCli: "CLI Codex",
         notFound: "non trovato",
         notDetected: "non rilevato",
@@ -1944,7 +1579,6 @@ HTML = r"""<!doctype html>
         replicaConsistent: "{accounts} account · {chats} chat per account · numero e contenuto identici",
         replicaFailed: "verifica non superata · conteggi: {counts}",
         countsUnavailable: "non disponibili",
-        artifactStatus: "{artifacts} · copie private create: {copies}",
         waitingAuthentication: "in attesa di autenticazione: {count}",
         synchronized: "sincronizzati",
         noneDetected: "nessuno rilevato",
@@ -1955,19 +1589,8 @@ HTML = r"""<!doctype html>
         firstQuotaReset: "Primo reset di quota",
         limit: "Limite",
         noFutureReset: "Nessun reset futuro rilevato nei dati disponibili.",
-        claudeStagger: "Sfasamento Claude 2 h 30",
-        staggerNeedsTwoLogins: "servono due login simultanei",
-        staggerReadyToStart: "due account pronti",
-        staggerScheduleSecond: "secondo ciclo da avviare",
-        staggerBalanced: "cicli sfalsati correttamente",
-        staggerRebalance: "sfasamento da correggere",
         nextWindow: "prossima finestra: {time}",
         detectedOffset: "sfasamento rilevato: {minutes} min",
-        staggerNeedsTwoLoginsMessage: "Servono due profili Claude autenticati e leggibili contemporaneamente.",
-        staggerReadyToStartMessage: "Entrambi gli account sono leggibili. Avvia il primo ciclo con il prossimo lavoro reale; la finestra del secondo verra calcolata 2 h 30 dopo.",
-        staggerScheduleSecondMessage: "Il secondo account e pronto: usa su di lui il primo lavoro reale disponibile nella finestra indicata.",
-        staggerBalancedMessage: "Cicli gia sfalsati correttamente. Al prossimo reset usa il primo lavoro reale disponibile.",
-        staggerRebalanceMessage: "Entrambi i cicli sono attivi, ma lo sfasamento non e ancora vicino a 2 h 30.",
         dataUpdated: "Dati aggiornati: {time}",
         readingAccounts: "Lettura account in corso...",
         waitingUsage: "In attesa del primo dato di utilizzo.",
@@ -1997,7 +1620,7 @@ HTML = r"""<!doctype html>
         otherAccount: "altro account: {account}",
         accountLabel: "account: {account}",
         unlinkedAccount: "account non associato",
-        chatSetting: "Chat",
+        chatSetting: "Task",
         lastMessage: "Ultimo messaggio:",
         unavailable: "non disponibile",
         loadingLower: "caricamento...",
@@ -2005,7 +1628,6 @@ HTML = r"""<!doctype html>
         viewOnly: "solo visibile",
         autoContinueActive: "auto-continua attivo",
         untitled: "Senza titolo",
-        nativeTryAgain: "Try again nativo",
         retryWithoutDuplicate: "reinvio senza duplicato: {prompt}",
         lastMessageLower: "ultimo messaggio",
         inspectCodexTurn: "analisi automatica del turno Codex",
@@ -2014,12 +1636,11 @@ HTML = r"""<!doctype html>
         runnerActiveLower: "runner attivo",
         runnerStoppedLower: "runner fermo",
         nextCheckSuffix: ", nuovo controllo tra {duration}",
-        lastTryAgainSuffix: ", ultimo Try again eseguito {time}",
         checkSuffix: ", controllo tra {duration}",
         untilSuffix: " fino a {time}",
         autoMonitoring: "Auto-continua attivo su {id}{title}: monitoraggio nativo{action}{wait}, {runner}.",
         autoWaitingLimit: "Auto-continua attivo su {id}{title}: attendo reset + margine{until}; poi {action}{wait}, {runner}.",
-        autoWaitingRetry: "Auto-continua attivo su {id}{title}: Try again non era ancora visibile; nessun messaggio inviato, riprovo automaticamente, {runner}.",
+        autoWaitingRetry: "Auto-continua attivo su {id}{title}: nessun messaggio inviato; in attesa di riprovare, {runner}.",
         autoSending: "Auto-continua attivo su {id}{title}: {action} in corso, {runner}.",
         autoEnabled: "Auto-continua attivo su {id}{title}, {runner}.",
         autoFailed: "Auto-continua {status} su {id}{title}: {error}.",
@@ -2048,9 +1669,7 @@ HTML = r"""<!doctype html>
         recoveredMessages: "Messaggi recuperati in coda",
         runner: "Runner",
         source: "Origine",
-        ideIntegrationUnused: "Integrazione IDE: non usata",
         checks: "Controlli",
-        tryAgainExecuted: "Try again eseguiti",
         lastAction: "Ultima azione",
         sendingStarted: "Invio iniziato",
         nextAttempt: "Prossimo tentativo",
@@ -2083,14 +1702,7 @@ HTML = r"""<!doctype html>
         autoEnabledSuccess: "Auto-continua attivato.",
         autoContinueError: "Errore auto-continua: {error}",
         confirmCopyCodex: "Creare una nuova task nell'account ChatGPT/Codex attivo? Verra copiato l'intero contesto in un nuovo ID; archiviazione, ripristino ed eliminazione resteranno sincronizzati tra le due copie locali.",
-        confirmMoveClaude: "Spostare questa chat da un altro account nell'account Claude attivo?",
-        confirmImportOtherClaude: "Importare questa chat da un altro account nell'account Claude attivo?",
-        confirmImportTranscriptClaude: "Importare questa chat dalla transcript locale nell'account Claude attivo?",
-        artifactsSuffix: " · artefatti: {count}",
-        importCompleted: "Import completato: {status} · {title}{artifacts}",
-        missingArtifacts: "Attenzione: {count} artefatti hanno il manifesto ma manca il file locale.",
-        pendingClaudeArtifacts: "Artefatti Claude Code in attesa: {count} account non ha ancora una credenziale valida in cache.",
-        artifactError: "Errore artefatto Claude Code: {error}",
+        importCompleted: "Copia completata: {status} · {title}",
         importError: "Errore import account: {error}",
         runtimeChatNotFound: "Chat non trovata",
         runtimeChatNotFoundAuto: "Chat non trovata per auto-continua",
@@ -2165,10 +1777,7 @@ HTML = r"""<!doctype html>
     const state = { chats: [], selected: null, queue: [], autoContinues: [], runner: {}, autoBusy: false, autoBusyAction: null, settingsSession: null, transferBusy: false, refreshBusy: false, doctorBusy: false, messagePreviews: {}, previewRequests: {} };
     let chatPreviewObserver = null;
     const $ = (id) => document.getElementById(id);
-    const CLAUDE_MODEL_OPTIONS = ["opus", "sonnet", "haiku", "claude-opus-4-8", "claude-sonnet-4-5"];
-    const CODEX_MODEL_OPTIONS = ["gpt-5.6-sol", "gpt-5.5", "gpt-5.4", "gpt-5.1-codex-max"];
     const EFFORT_OPTIONS = ["low", "medium", "high", "xhigh", "ultra", "max"];
-    const PERMISSION_OPTIONS = ["default", "acceptEdits", "auto", "bypassPermissions", "dontAsk", "plan"];
     const SANDBOX_OPTIONS = ["read-only", "workspace-write", "danger-full-access"];
     const APPROVAL_OPTIONS = ["untrusted", "on-request", "on-failure", "never"];
     const USER_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -2202,94 +1811,18 @@ HTML = r"""<!doctype html>
     }
 
     function renderDoctor(data) {
-      const account = data.active_account;
-      const claudeCodeAccount = data.active_claude_code_account;
-      const codexAccount = data.active_codex_account;
-      const claudeProfiles = data.claude_profiles || {};
-      const accounts = data.account_index && Array.isArray(data.account_index.accounts) ? data.account_index.accounts : [];
-      const accountSync = data.account_sync || {};
-      const claudeSync = accountSync.last_result && accountSync.last_result.claude
-        ? accountSync.last_result.claude
-        : {};
-      const claudeInventories = Array.isArray(claudeSync.inventories) ? claudeSync.inventories : [];
-      const claudeReplicaCounts = {};
-      claudeInventories.forEach((inventory) => {
-        const counts = inventory && inventory.counts && typeof inventory.counts === "object"
-          ? inventory.counts
-          : {};
-        Object.entries(counts).forEach(([accountKey, count]) => {
-          claudeReplicaCounts[accountKey] = Number(claudeReplicaCounts[accountKey] || 0) + Number(count || 0);
-        });
-      });
-      const claudeReplicaValues = Object.values(claudeReplicaCounts);
-      const claudeReplicaAccountCount = claudeReplicaValues.length;
-      const claudeReplicaCountsMatch = claudeReplicaValues.length > 0
-        && claudeReplicaValues.every((count) => count === claudeReplicaValues[0]);
-      const claudeReplicaContentMatches = claudeInventories.length > 0
-        && claudeInventories.every((inventory) => inventory && inventory.consistent === true);
-
-      const claudeReplicaStatus = claudeInventories.length === 0
-        ? t("replicaWaiting")
-        : claudeReplicaAccountCount >= 2 && claudeReplicaCountsMatch && claudeReplicaContentMatches
-        ? t("replicaConsistent", {
-            accounts: claudeReplicaAccountCount,
-            chats: claudeReplicaValues[0],
-          })
-        : t("replicaFailed", {
-            counts: claudeReplicaValues.join(" / ") || t("countsUnavailable"),
-          });
-
-      const codeArtifacts = Number(claudeSync.code_artifacts || 0);
-      const pendingArtifactAccounts = Number(claudeSync.code_artifact_pending_accounts || 0);
-      const artifactStatus = codeArtifacts > 0
-        ? [
-            t("artifactStatus", {
-              artifacts: codeArtifacts,
-              copies: Number(claudeSync.code_artifact_copies_created || 0),
-            }),
-            pendingArtifactAccounts > 0
-              ? t("waitingAuthentication", { count: pendingArtifactAccounts })
-              : t("synchronized"),
-          ].join(" · ")
-        : t("noneDetected");
-
-      const syncStatus = accountSync.running
-        ? (accountSync.last_error
-          ? t("syncError", { error: localizeRuntimeMessage(accountSync.last_error) })
-          : (accountSync.in_progress ? t("syncChecking") : t("active")))
-        : t("stopped");
-      const claudeProfileStatus = [
-        t("connectedProfiles", { count: Number(claudeProfiles.connected_count) || 0 }),
-        t("distinctAccounts", { count: Number(claudeProfiles.distinct_account_count) || 0 }),
-        claudeProfiles.simultaneous_ready ? t("ready") : t("incomplete"),
-        claudeProfiles.auto_launch_enabled ? t("autoLaunchActive") : "",
-      ].filter(Boolean).join(" · ");
-
+      const account = data.active_codex_account;
+      const sync = data.account_sync || {};
       $("doctor").innerHTML = [
-        `<b>${t("pcTime")}</b>: ${escapeHtml(formatDateTime(data.local_time || new Date().toISOString()))}`,
-        `<b>${t("appVersion")}</b>: ${escapeHtml(data.app_version || "")}`,
-        `<b>Claude</b>: ${escapeHtml(data.claude_version || t("notFound"))}`,
-        `<b>${t("claudeAppAccount")}</b>: ${escapeHtml(account ? account.label : t("notDetected"))}`,
-        `<b>${t("claudeCodeCliAccount")}</b>: ${escapeHtml(claudeCodeAccount ? claudeCodeAccount.label : t("notDetected"))}`,
-        `<b>${t("simultaneousClaudeProfiles")}</b>: ${escapeHtml(claudeProfileStatus)}`,
-        `<b>Codex</b>: ${escapeHtml(data.codex_version || t("notFound"))}`,
-        `<b>${t("codexAccount")}</b>: ${escapeHtml(codexAccount ? codexAccount.label : t("notDetected"))}`,
-        `<b>${t("codexBackgroundAccess")}</b>: ${data.codex_background_access === "passive" ? t("readOnly") : t("active")}`,
-        `<b>${t("registeredAccounts")}</b>: ${escapeHtml(String(accounts.length))}`,
-        `<b>${t("accountSync")}</b>: ${escapeHtml(syncStatus)}${accountSync.last_check_at ? ` · ${escapeHtml(formatDateTime(accountSync.last_check_at))}` : ""}`,
-        accountSync.last_full_check_at ? `<b>${t("fullScan")}</b>: ${escapeHtml(formatDateTime(accountSync.last_full_check_at))}` : "",
-        `<b>${t("claudeChatReplicas")}</b>: ${escapeHtml(claudeReplicaStatus)}`,
-        `<b>${t("claudeCodeArtifacts")}</b>: ${escapeHtml(artifactStatus)}`,
-        `<b>${t("claudeChats")}</b>: ${data.claude_chat_count || 0}`,
-        `<b>${t("codexTasks")}</b>: ${data.codex_chat_count || 0}`,
-        `<b>${t("queueable")}</b>: ${data.queueable_chat_count}`,
-        `<b>${t("queue")}</b>: ${escapeHtml(data.queue_file || "")}`,
-        `<b>${t("claudeCli")}</b>: ${escapeHtml(data.claude_exe || t("notFound"))}`,
-        `<b>${t("codexCli")}</b>: ${escapeHtml(data.codex_exe || t("notFound"))}`,
-      ].filter(Boolean).join("<br>");
-
-      renderAccountLimits(data.account_limits || {}, accountSync);
-      renderRunner(data.runner || {});
+        [t("codexAccount"), account?.label || t("notDetected")],
+        ["Codex CLI", data.codex_version || t("notFound")],
+        [t("codexTasks"), data.codex_chat_count ?? 0],
+        [t("queueable"), data.queueable_chat_count ?? 0],
+        [t("pcTime"), formatDateTime(data.local_time)],
+        [t("appVersion"), data.app_version],
+        [t("accountSync"), sync.last_error ? t("syncError", { error: sync.last_error }) : (sync.running ? t("active") : t("stopped"))],
+      ].map(([label, value]) => `<div><b>${label}:</b> ${escapeHtml(value)}</div>`).join("");
+      renderAccountLimits(data.account_limits || {}, sync);
     }
 
     function localizeLimitWindowLabel(value) {
@@ -2307,7 +1840,6 @@ HTML = r"""<!doctype html>
       const accounts = Array.isArray(overview.accounts) ? overview.accounts : [];
       const firstReset = overview.first_reset || null;
       const firstAvailable = overview.first_available || null;
-      const stagger = overview.stagger_plan || null;
       const summary = [];
 
       if (firstAvailable) {
@@ -2328,38 +1860,6 @@ HTML = r"""<!doctype html>
       } else {
         summary.push(t("noFutureReset"));
       }
-      if (stagger) {
-        const stateKeys = {
-          needs_two_logins: "staggerNeedsTwoLogins",
-          ready_to_start: "staggerReadyToStart",
-          schedule_second: "staggerScheduleSecond",
-          balanced: "staggerBalanced",
-          rebalance: "staggerRebalance",
-        };
-        const messageKeys = {
-          needs_two_logins: "staggerNeedsTwoLoginsMessage",
-          ready_to_start: "staggerReadyToStartMessage",
-          schedule_second: "staggerScheduleSecondMessage",
-          balanced: "staggerBalancedMessage",
-          rebalance: "staggerRebalanceMessage",
-        };
-        const nextActivation = stagger.next_activation_at
-          ? ` · ${t("nextWindow", { time: formatDateTime(stagger.next_activation_at) })}`
-            + (stagger.next_account_label ? ` · ${escapeHtml(stagger.next_account_label)}` : "")
-          : "";
-        const offset = stagger.offset_minutes !== null
-          && stagger.offset_minutes !== undefined
-          && Number.isFinite(Number(stagger.offset_minutes))
-          ? ` · ${t("detectedOffset", { minutes: escapeHtml(String(stagger.offset_minutes)) })}`
-          : "";
-        summary.push(
-          `<b>${t("claudeStagger")}</b>: ${escapeHtml(t(stateKeys[stagger.state] || "detecting"))}`
-          + `${offset}${nextActivation}`
-        );
-        const messageKey = messageKeys[stagger.state];
-        const message = messageKey ? t(messageKey) : (stagger.message || "");
-        if (message) summary.push(`<span class="meta">${escapeHtml(message)}</span>`);
-      }
       const checking = !!(accountSync && accountSync.in_progress);
       const refreshed = overview.refreshed_at
         ? t("dataUpdated", { time: formatDateTime(overview.refreshed_at) })
@@ -2379,9 +1879,7 @@ HTML = r"""<!doctype html>
         unknown: "unknown",
       };
       const sourceLabels = {
-        claude_oauth_live: "Claude live",
         codex_app_server_live: "ChatGPT live",
-        claude_transcript: "transcript Claude",
         codex_transcript: "transcript ChatGPT",
       };
       $("limit-list").innerHTML = accounts.map((account) => {
@@ -2441,7 +1939,7 @@ HTML = r"""<!doctype html>
         : (automatic ? t("runnerWaiting") : t("runnerStopped"));
 
       $("start-btn").disabled = running || automatic;
-      $("stop-btn").disabled = !running || automatic;
+      $("stop-btn").disabled = !running && !automatic;
       if (runner.log_tail) log(runner.log_tail);
     }
 
@@ -2514,7 +2012,7 @@ HTML = r"""<!doctype html>
 
     function accountText(chat) {
       if (!chat) return "";
-      const provider = chat.provider === "codex" ? "Codex" : "Claude";
+      const provider = "Codex";
       const copies = Array.isArray(chat.account_copies) ? chat.account_copies.filter(Boolean) : [];
       if (copies.length > 1) {
         return t("syncedAccounts", { count: copies.length, accounts: copies.join(", ") });
@@ -2551,30 +2049,28 @@ HTML = r"""<!doctype html>
 
     function renderSettingsControls() {
       const chat = selectedChat();
-      const isCodex = !!(chat && chat.provider === "codex");
       const reset = state.settingsSession !== state.selected;
       const previousModel = reset ? "" : $("model-select").value;
       const previousEffort = reset ? "" : $("effort-select").value;
       const previousPermission = reset ? "" : $("permission-select").value;
       const previousApproval = reset ? "" : $("approval-select").value;
-      renderSelect($("model-select"), chat && chat.model, isCodex ? CODEX_MODEL_OPTIONS : CLAUDE_MODEL_OPTIONS, previousModel);
+      $("model-select").value = previousModel;
+      $("model-select").placeholder = chat?.model || t("chatSetting");
       renderSelect($("effort-select"), chat && chat.effort_level, EFFORT_OPTIONS, previousEffort);
       renderSelect(
         $("permission-select"),
-        chat && (isCodex ? chat.sandbox_mode : chat.permission_mode),
-        isCodex ? SANDBOX_OPTIONS : PERMISSION_OPTIONS,
+        chat?.sandbox_mode,
+        SANDBOX_OPTIONS,
         previousPermission,
       );
       renderSelect($("approval-select"), chat && chat.approval_policy, APPROVAL_OPTIONS, previousApproval);
 
-      $("permission-field").querySelector("span").textContent = isCodex ? t("sandbox") : t("permissions");
 
-      $("approval-field").classList.toggle("hidden", !isCodex);
       const disabled = !(chat && chat.can_queue);
       $("model-select").disabled = disabled;
       $("effort-select").disabled = disabled;
       $("permission-select").disabled = disabled;
-      $("approval-select").disabled = disabled || !isCodex;
+      $("approval-select").disabled = disabled;
       $("priority-select").disabled = disabled;
       $("add-btn").disabled = disabled;
       state.settingsSession = state.selected;
@@ -2583,13 +2079,11 @@ HTML = r"""<!doctype html>
 
     function selectedSettingPayload() {
       const chat = selectedChat();
-      const isCodex = !!(chat && chat.provider === "codex");
       return {
         model_override: $("model-select").value,
         effort_level_override: $("effort-select").value,
-        permission_mode_override: isCodex ? "" : $("permission-select").value,
-        sandbox_mode_override: isCodex ? $("permission-select").value : "",
-        approval_policy_override: isCodex ? $("approval-select").value : "",
+        sandbox_mode_override: $("permission-select").value,
+        approval_policy_override: $("approval-select").value,
         priority: Number($("priority-select").value || 100),
       };
     }
@@ -2599,7 +2093,7 @@ HTML = r"""<!doctype html>
       const selected = selectedChat();
       const selectedAvailable = !!(selected && selected.can_queue);
       const activeForSelected = !!(auto && auto.enabled);
-      $("auto-btn").disabled = !selectedAvailable || state.autoBusy;
+      $("auto-btn").disabled = (!selectedAvailable && !activeForSelected) || state.autoBusy;
       $("auto-btn").className = activeForSelected ? "danger" : "blue";
       $("auto-btn").textContent = state.autoBusy
         ? (state.autoBusyAction === "disable" ? t("disablingAutoContinue") : t("enablingAutoContinue"))
@@ -2609,35 +2103,12 @@ HTML = r"""<!doctype html>
     }
 
     function transferAvailable(chat) {
-      if (!chat || chat.remote_kind) return false;
-      if (chat.provider === "codex") return chat.account_status !== "active";
-      if (chat.source_key === "claude_windows_app" && chat.account_status === "active") return false;
-      return true;
+      return !!(chat && chat.account_status === "other");
     }
 
     function renderTransferButton() {
-      const chat = selectedChat();
-      const available = transferAvailable(chat);
-      const moveToggle = $("transfer-move");
-      const isCodex = !!(chat && chat.provider === "codex");
-      moveToggle.disabled = isCodex || !available || state.transferBusy || !(chat && chat.account_status === "other");
-      if (moveToggle.disabled) moveToggle.checked = false;
-      $("transfer-btn").disabled = !available || state.transferBusy;
-      if (state.transferBusy) {
-        $("transfer-btn").textContent = t("importInProgress");
-        return;
-      }
-      if (isCodex) {
-        $("transfer-btn").textContent = t("copyToActiveChatGpt");
-        return;
-      }
-      if (chat && chat.account_status === "other") {
-        $("transfer-btn").textContent = moveToggle.checked
-          ? t("moveFromOtherAccount")
-          : t("importFromOtherAccount");
-        return;
-      }
-      $("transfer-btn").textContent = t("importToActiveAccount");
+      $("transfer-btn").disabled = !transferAvailable(selectedChat()) || state.transferBusy;
+      $("transfer-btn").textContent = t(state.transferBusy ? "importInProgress" : "copyToActiveChatGpt");
     }
 
     function formatDateTime(value) {
@@ -2659,7 +2130,6 @@ HTML = r"""<!doctype html>
 
     function autoActionLabel(auto) {
       if (!auto) return t("continueAction");
-      if (auto.action === "claude_try_again") return t("nativeTryAgain");
       if (auto.action === "retry_failed_prompt") {
         return t("retryWithoutDuplicate", { prompt: auto.recovery_prompt_preview || t("lastMessageLower") });
       }
@@ -2693,10 +2163,7 @@ HTML = r"""<!doctype html>
           const wait = auto.next_check_in_seconds
             ? t("nextCheckSuffix", { duration: formatDuration(auto.next_check_in_seconds) })
             : "";
-          const action = auto.last_observation === "try_again_invoked" && auto.last_action_at
-            ? t("lastTryAgainSuffix", { time: formatDateTime(auto.last_action_at) })
-            : "";
-          return t("autoMonitoring", { id: shortId, title, action, wait, runner: runnerText });
+          return t("autoMonitoring", { id: shortId, title, action: "", wait, runner: runnerText });
         }
         if (auto.status === "waiting_limit") {
           const wait = auto.next_check_in_seconds
@@ -2749,7 +2216,6 @@ HTML = r"""<!doctype html>
 
     function renderChats() {
       const filter = $("chat-filter").value.trim().toLowerCase();
-      const provider = $("provider-filter").value;
       const list = $("chat-list");
       if (chatPreviewObserver) chatPreviewObserver.disconnect();
       chatPreviewObserver = typeof IntersectionObserver === "undefined"
@@ -2764,7 +2230,7 @@ HTML = r"""<!doctype html>
       let previewFallbackCount = 0;
       const chats = state.chats.filter((chat) => {
         const hay = [chat.title, chat.cwd, chat.session_id, chat.logical_session_id, ...(chat.session_aliases || []), chat.last_prompt, chat.last_user_message, chat.source, chat.provider, ...(chat.account_copies || [])].join(" ").toLowerCase();
-        return (!provider || chat.provider === provider) && hay.includes(filter);
+        return hay.includes(filter);
       }).sort((a, b) => Date.parse(b.last_timestamp || 0) - Date.parse(a.last_timestamp || 0));
       list.innerHTML = "";
       if (!chats.length) {
@@ -2778,9 +2244,9 @@ HTML = r"""<!doctype html>
       for (const chat of chats) {
         const btn = document.createElement("button");
         btn.className = "chat" + (chatMatchesSession(chat, state.selected) ? " active" : "") + (!chat.can_queue ? " view-only" : "");
-        const location = chat.remote_cwd ? `${chat.remote_host || "ssh"}:${chat.remote_cwd}` : (chat.cwd || "");
+        const location = chat.cwd || "";
         const accountBadge = accountText(chat);
-        const lastMessage = chat.last_user_message || chat.last_prompt || "";
+        const lastMessage = chat.last_user_message || "";
         const lastMessageLoaded = !!(chat.last_user_message_loaded || lastMessage);
         const lastMessageLabel = t("lastMessage");
         const lastMessageText = lastMessage || (lastMessageLoaded ? t("unavailable") : t("loadingLower"));
@@ -2794,8 +2260,6 @@ HTML = r"""<!doctype html>
           <span class="chat-last-message${lastMessage ? "" : " unavailable"}" title="${escapeAttr(`${lastMessageLabel} ${lastMessageText}`)}"><b>${lastMessageLabel}</b> ${escapeHtml(lastMessageText)}</span>
           <span class="chat-sub">
             <span class="badge">${escapeHtml(chat.source || "")}</span>
-            <span class="badge">${chat.provider === "codex" ? "Codex" : "Claude"}</span>
-            ${chat.remote_host ? `<span class="badge">SSH ${escapeHtml(chat.remote_host)}</span>` : ""}
             <span class="badge">${usableBadge}</span>
             ${autoBadge}
             <span class="badge">${escapeHtml(accountBadge)}</span>
@@ -2808,7 +2272,7 @@ HTML = r"""<!doctype html>
         btn.onclick = () => {
           state.selected = chat.session_id;
           state.settingsSession = null;
-          $("selected-chat").textContent = `${chat.provider === "codex" ? "Codex" : "Claude"} · ${chat.short_id} · ${chat.title || location || ""} · ${usableBadge} · ${accountText(chat)}`;
+          $("selected-chat").textContent = `${chat.short_id} · ${chat.title || location || ""} · ${usableBadge} · ${accountText(chat)}`;
           renderSettingsControls();
           renderAutoButton();
           renderAutoFeedback();
@@ -2832,7 +2296,9 @@ HTML = r"""<!doctype html>
     }
 
     function renderQueue(data) {
-      state.queue = data.items || [];
+      state.queue = [...(data.items || [])].sort((a, b) =>
+        (a.priority ?? 100) - (b.priority ?? 100) || (a.order ?? 0) - (b.order ?? 0)
+      );
       state.autoContinues = Array.isArray(data.auto_continues)
         ? data.auto_continues
         : (data.auto_continue ? [data.auto_continue] : []);
@@ -2854,22 +2320,17 @@ HTML = r"""<!doctype html>
       const autos = [...state.autoContinues].sort((a, b) => Number(!!b.enabled) - Number(!!a.enabled));
       const autoBoxes = autos.map((auto) => {
         const effective = auto.fingerprint && auto.fingerprint.effective ? auto.fingerprint.effective : {};
-        const autoIsCodex = auto.provider === "codex";
         const autoDetails = [
           `${t("status")}: ${escapeHtml(autoStatusLabel(auto.status))}`,
           `${t("action")}: ${escapeHtml(autoActionLabel(auto))}`,
           auto.recovery_followup_count ? `${t("recoveredMessages")}: ${escapeHtml(String(auto.recovery_followup_count))}` : "",
           `${t("runner")}: ${runnerLabel}`,
-          `${t("source")}: ${escapeHtml(auto.source || (autoIsCodex ? "Codex App" : "Claude Code"))}`,
-          !autoIsCodex && auto.source_key === "claude_windows_app" ? t("ideIntegrationUnused") : "",
+          `${t("source")}: ${escapeHtml(auto.source || "Codex")}`,
           `${t("model")}: ${escapeHtml(auto.model_override || effective.model || "chat")}`,
           `${t("effort")}: ${escapeHtml(auto.effort_level_override || effective.effortLevel || "chat")}`,
-          autoIsCodex
-            ? `${t("sandbox")}: ${escapeHtml(auto.sandbox_mode_override || effective.sandboxMode || "task")}`
-            : `${t("permissions")}: ${escapeHtml(auto.permission_mode_override || effective.permissionMode || "chat")}`,
-          autoIsCodex ? `${t("approvals")}: ${escapeHtml(auto.approval_policy_override || effective.approvalPolicy || "task")}` : "",
+          `${t("sandbox")}: ${escapeHtml(auto.sandbox_mode_override || effective.sandboxMode || "—")}`,
+          `${t("approvals")}: ${escapeHtml(auto.approval_policy_override || effective.approvalPolicy || "—")}`,
           `${t("checks")}: ${escapeHtml(String(auto.attempts || 0))}`,
-          auto.actions_completed ? `${t("tryAgainExecuted")}: ${escapeHtml(String(auto.actions_completed))}` : "",
           auto.last_action_at ? `${t("lastAction")}: ${escapeHtml(formatDateTime(auto.last_action_at))}` : "",
           auto.sending_started_at ? `${t("sendingStarted")}: ${escapeHtml(formatDateTime(auto.sending_started_at))}` : "",
           auto.not_before && auto.status !== "sending" ? `${t("nextAttempt")}: ${escapeHtml(formatDateTime(auto.not_before))}` : "",
@@ -2897,15 +2358,15 @@ HTML = r"""<!doctype html>
         <tr>
           <td style="width:82px"><span class="status-pill ${escapeHtml(item.status || "")}">${escapeHtml(queueStatusLabel(item.status))}</span></td>
           <td style="width:90px">${escapeHtml(item.id || "")}<br><span class="meta">${escapeHtml(String(item.attempts || 0))} ${t("attemptsAbbrev")}</span></td>
-          <td><span class="badge">${item.provider === "codex" ? "Codex" : "Claude"}</span> ${escapeHtml(item.title || item.session_id || "")}<br><span class="meta">${t("priority")}: ${escapeHtml(String(item.priority ?? 100))} · ${escapeHtml((item.prompt || "").slice(0, 180))}</span></td>
+          <td><span class="badge">Codex</span> ${escapeHtml(item.title || item.session_id || "")}<br><span class="meta">${t("priority")}: ${escapeHtml(String(item.priority ?? 100))} · ${escapeHtml((item.prompt || "").slice(0, 180))}</span></td>
           <td style="width:178px">
-            <button onclick="removeItem('${escapeAttr(item.id || "")}')">${t("remove")}</button>
-            <button onclick="resetItem('${escapeAttr(item.id || "")}')">${t("reset")}</button>
+            <button data-remove="${escapeAttr(item.id || "")}" ${item.status === "running" ? "disabled" : ""}>${t("remove")}</button>
+            <button data-reset="${escapeAttr(item.id || "")}" ${["failed", "blocked"].includes(item.status) ? "" : "disabled"}>${t("reset")}</button>
           </td>
         </tr>
       `).join("");
 
-      $("queue").innerHTML = autoBoxes + recoveryBox + `<table><thead><tr><th>${t("status")}</th><th>${t("id")}</th><th>${t("item")}</th><th>${t("actions")}</th></tr></thead><tbody>${rows}</tbody></table>`;
+      $("queue").innerHTML = autoBoxes + recoveryBox + `<div class="queue-table"><table><thead><tr><th>${t("status")}</th><th>${t("id")}</th><th>${t("item")}</th><th>${t("actions")}</th></tr></thead><tbody>${rows}</tbody></table></div>`;
     }
 
     function queueStatusLabel(status) {
@@ -3018,47 +2479,20 @@ HTML = r"""<!doctype html>
     async function transferChat() {
       const selected = selectedChat();
       if (!transferAvailable(selected)) return;
-      const move = $("transfer-move").checked && selected.account_status === "other";
-      const isCodex = selected.provider === "codex";
-      const question = isCodex
-        ? t("confirmCopyCodex")
-        : (move
-          ? t("confirmMoveClaude")
-          : t(selected.account_status === "other" ? "confirmImportOtherClaude" : "confirmImportTranscriptClaude"));
-      if (!window.confirm(question)) return;
+      if (!window.confirm(t("confirmCopyCodex"))) return;
       state.transferBusy = true;
       renderTransferButton();
       try {
         const result = await api("/api/transfer-chat", {
           method: "POST",
-          body: JSON.stringify({ session_id: state.selected, move }),
+          body: JSON.stringify({ session_id: selected.session_id }),
         });
         state.chats = hydrateChatPreviews(result.chats || state.chats);
         const transfer = result.transfer || {};
-        const artifactSync = transfer.artifact_sync || {};
-        const artifactChanges = [
-          "artifacts_created",
-          "artifacts_updated",
-          "artifacts_deleted",
-          "artifacts_removed",
-        ].reduce((total, key) => total + Number(artifactSync[key] || 0), 0);
-        const codeArtifactChanges = Number(artifactSync.code_artifact_copies_created || 0)
-          + Number(artifactSync.code_artifact_transcripts_created || 0);
-        const artifactText = isCodex ? "" : t("artifactsSuffix", { count: artifactChanges + codeArtifactChanges });
         appendLog(t("importCompleted", {
           status: transfer.status || "ok",
           title: transfer.title || selected.title || state.selected,
-          artifacts: artifactText,
         }));
-        if (Number(artifactSync.artifact_missing_files || 0) > 0) {
-          appendLog(t("missingArtifacts", { count: artifactSync.artifact_missing_files }));
-        }
-        if (Number(artifactSync.code_artifact_pending_accounts || 0) > 0) {
-          appendLog(t("pendingClaudeArtifacts", { count: artifactSync.code_artifact_pending_accounts }));
-        }
-        for (const error of (artifactSync.code_artifact_errors || [])) {
-          appendLog(t("artifactError", { error }));
-        }
         renderChats();
         await refreshAll();
       } catch (err) {
@@ -3103,11 +2537,18 @@ HTML = r"""<!doctype html>
     $("check-btn").onclick = checkSettings;
     $("auto-btn").onclick = toggleAutoContinue;
     $("transfer-btn").onclick = transferChat;
-    $("transfer-move").onchange = renderTransferButton;
     $("start-btn").onclick = startRunner;
     $("stop-btn").onclick = stopRunner;
     $("chat-filter").oninput = renderChats;
-    $("provider-filter").onchange = renderChats;
+    $("queue").onclick = async (event) => {
+      const { remove, reset } = event.target.closest("button")?.dataset || {};
+      try {
+        if (remove) await removeItem(remove);
+        if (reset) await resetItem(reset);
+      } catch (error) {
+        appendLog(error.message);
+      }
+    };
 
     refreshAll();
     setInterval(refreshAll, 5000);
@@ -3122,12 +2563,11 @@ HTML = r"""<!doctype html>
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Interfaccia web locale per Claude + Codex Queue.")
-    parser.add_argument("--host", default="127.0.0.1")
+    parser = argparse.ArgumentParser(description="Local dashboard for Codex Queue.")
+    parser.add_argument("--host", choices=["127.0.0.1", "localhost"], default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--windows-home")
     parser.add_argument("--state-dir")
-    parser.add_argument("--claude")
     parser.add_argument("--codex")
     return parser
 
@@ -3135,9 +2575,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     paths = app.resolve_paths(args.windows_home, args.state_dir)
-    claude_exe = app.find_claude_executable(paths, args.claude)
     codex_exe = app.find_codex_executable(paths, args.codex)
-    state = WebState(paths, claude_exe, codex_exe)
+    state = WebState(paths, codex_exe)
 
     class Handler(QueueRequestHandler):
         pass
@@ -3146,7 +2585,7 @@ def main(argv: list[str] | None = None) -> int:
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     state.start_account_sync_monitor()
     state.start_runner_monitor()
-    print(f"http://{args.host}:{args.port}/", flush=True)
+    print(f"http://{args.host}:{server.server_port}/", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -3156,6 +2595,7 @@ def main(argv: list[str] | None = None) -> int:
         state.stop_runner()
         state.stop_account_sync_monitor()
         server.server_close()
+
 
 
 if __name__ == "__main__":

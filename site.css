@@ -75,6 +75,7 @@ body.portfolio-page { margin: 0; background: var(--project-paper); color: var(--
 
 .media { margin: 0; min-width: 0; border: 1px solid #5b7d67; border-radius: 1rem; overflow: hidden; background: #143427; box-shadow: 0 1rem 3rem #081c1680; }
 .media video { background: var(--project-dark); }
+.dashboard video { aspect-ratio: 1264 / 798; object-fit: contain; }
 .media figcaption { padding: .66rem .88rem; color: var(--project-hero-muted); font-size: .85rem; }
 .portfolio-page .media figcaption a { color: var(--project-accent); }
 

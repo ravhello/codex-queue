@@ -1,0 +1,75 @@
+:root {
+    color-scheme: light;
+    font-family: system-ui, "Segoe UI", sans-serif;
+    background: #f4f3ee;
+    color: #172e24;
+    --paper: #f4f3ee;
+    --white: #fffef9;
+    --pine: #13362b;
+    --green: #005f41;
+    --quiet: #495b50;
+    --line: #c9d2c4;
+    --sage: #e4ecdf;
+    --lime: #d7ed9f;
+    --measure: 71rem;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; line-height: 1.55; }
+a { color: var(--green); text-underline-offset: .21em; }
+a:hover { text-decoration-thickness: 2px; }
+:focus-visible { outline: 3px solid #6b8f29; outline-offset: 4px; }
+
+.wrap { width: min(var(--measure), calc(100% - 3.25rem)); margin-inline: auto; }
+.head { border-bottom: 1px solid var(--line); }
+.head .wrap { display: flex; justify-content: space-between; align-items: center; gap: .75rem 1.5rem; min-height: 4.25rem; flex-wrap: wrap; }
+.brand { color: var(--pine); text-decoration: none; font-weight: 720; font-size: .94rem; }
+.brand span { color: var(--quiet); font-weight: 520; }
+nav { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; }
+nav a { font-size: .9rem; font-weight: 680; }
+
+.hero { display: grid; grid-template-columns: minmax(0, .94fr) minmax(0, 1.06fr); align-items: center; gap: clamp(1.7rem, 5vw, 4.75rem); padding-block: clamp(2.5rem, 6vw, 5.2rem); }
+.hero > *, .steps li { min-width: 0; }
+.eyebrow { margin: 0 0 .76rem; font-size: .88rem; font-weight: 700; color: var(--green); }
+h1, h2, h3 { margin: 0; line-height: 1.08; color: var(--pine); text-wrap: balance; }
+h1 { font-size: clamp(2.55rem, 6vw, 5.2rem); letter-spacing: -.075em; font-weight: 770; }
+h2 { font-size: clamp(1.6rem, 3.4vw, 2.45rem); letter-spacing: -.05em; }
+h3 { font-size: 1.14rem; letter-spacing: -.018em; }
+.lead { margin: 1rem 0 1.4rem; max-width: 42ch; color: var(--quiet); font-size: clamp(1.04rem, 2.15vw, 1.26rem); }
+
+.actions { display: flex; flex-wrap: wrap; gap: .55rem .7rem; }
+.button { display: inline-flex; align-items: center; min-height: 2.8rem; padding: .5rem .85rem; border: 1px solid var(--green); border-radius: .55rem; font-size: .88rem; font-weight: 690; text-decoration: none; }
+.button.primary { background: var(--green); color: white; }
+.button:hover { background: var(--sage); color: var(--pine); }
+
+.frame { margin: 0; border-radius: 1.1rem; overflow: hidden; min-width: 0; }
+.dashboard { border: 1px solid var(--line); background: var(--white); box-shadow: 0 .8rem 2rem #172e2412; }
+.dashboard img { width: 100%; height: auto; display: block; }
+.dashboard figcaption { padding: .65rem .95rem; color: var(--quiet); border-top: 1px solid var(--line); font-size: .85rem; }
+.diagram { border: 1px solid #2a513d; padding: clamp(1.15rem, 3vw, 1.9rem); background: var(--pine); color: var(--white); }
+.diagram figcaption { font-size: .86rem; font-weight: 700; color: var(--lime); margin-bottom: .95rem; }
+.sequence { padding: 0; margin: 0; display: grid; list-style: none; gap: .56rem; }
+.sequence li { display: grid; gap: .13rem; padding: .67rem .9rem; border: 1px solid #527b65; border-radius: .55rem; background: #214937; }
+.sequence li:last-child { background: var(--lime); color: var(--pine); border-color: var(--lime); }
+.sequence strong { font-size: 1.02rem; }
+.sequence span { font-size: .87rem; }
+
+.workflow { padding-bottom: 2.3rem; }
+.steps { list-style: none; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: .9rem; margin: 1.05rem 0 0; padding: 0; }
+.steps li { background: var(--white); border: 1px solid var(--line); border-top: .23rem solid #86a589; border-radius: .6rem; padding: 1.1rem; }
+.steps p { margin: .52rem 0 0; color: var(--quiet); font-size: .95rem; }
+.context { padding: 1rem 0 2.35rem; border-top: 1px solid var(--line); }
+.context p { margin: .15rem 0 .48rem; max-width: 66ch; color: var(--quiet); font-size: .92rem; }
+.context a { font-size: .9rem; font-weight: 690; }
+
+@media (max-width: 48rem) {
+    .wrap { width: calc(100% - 2rem); }
+    .hero { grid-template-columns: 1fr; }
+    .steps { grid-template-columns: 1fr; gap: .62rem; }
+}
+@media (max-width: 24rem) {
+    .head .wrap { padding-block: .66rem; }
+    .hero { padding-top: 2rem; }
+    .actions { display: grid; }
+    .button { width: fit-content; max-width: 100%; }
+}

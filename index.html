@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Queue follow-up prompts for an existing Codex chat and continue in the same conversation after your usage limit resets.">
+  <meta name="theme-color" content="#f4f3ee">
+  <title>Codex Queue</title>
+  <link rel="canonical" href="https://ravhello.github.io/codex-queue/">
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+  <header class="head">
+    <div class="wrap">
+      <a class="brand" href="https://github.com/ravhello/codex-queue"><span>ravhello /</span> codex-queue</a>
+      <nav aria-label="Project links">
+        <a href="https://github.com/ravhello/codex-queue">Source</a>
+        <a href="https://github.com/ravhello/codex-queue#quick-start">Quick start</a>
+        <a href="#workflow">How it works</a>
+      </nav>
+    </div>
+  </header>
+  <main class="wrap">
+    <section class="hero" aria-labelledby="project-title">
+      <div>
+        <p class="eyebrow">Local Codex utility</p>
+        <h1 id="project-title">Codex Queue</h1>
+        <p class="lead">Queue follow-up prompts for an existing Codex chat and continue in the same conversation after your usage limit resets.</p>
+        <div class="actions">
+          <a class="button primary" href="https://github.com/ravhello/codex-queue/releases/latest">Latest release</a>
+          <a class="button" href="https://github.com/ravhello/codex-queue/releases/download/v0.4.1/weekly-reset.mp4">Watch the walkthrough</a>
+        </div>
+      </div>
+      <figure class="frame dashboard">
+          <img src="assets/dashboard.png" width="1265" height="712" alt="Codex Queue dashboard with two synthetic follow-up prompts waiting for a usage reset">
+          <figcaption>Codex Queue dashboard with synthetic demo data</figcaption>
+        </figure>
+    </section>
+    <section class="workflow" id="workflow" aria-labelledby="workflow-title">
+      <h2 id="workflow-title">From queued prompt to continued chat</h2>
+      <ol class="steps">
+        <li><h3>Choose the chat</h3><p>Select an existing Codex task from the local dashboard.</p></li>
+        <li><h3>Queue your follow-ups</h3><p>Add prompts in the order you want them sent. The dashboard shows their queue status.</p></li>
+        <li><h3>Continue after the reset</h3><p>The running queue respects recorded usage windows, then sends the prompts to the same conversation.</p></li>
+      </ol>
+    </section>
+  </main>
+  <footer class="wrap context">
+    <p>Codex Queue uses your signed-in local Codex CLI. Run the queue in the same Windows or WSL environment as the task.</p>
+    <a href="https://github.com/ravhello/codex-queue/blob/main/docs/ARCHITECTURE.md">Read the architecture notes</a>
+  </footer>
+</body>
+</html>

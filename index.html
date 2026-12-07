@@ -4,50 +4,55 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Queue follow-up prompts for an existing Codex chat and continue in the same conversation after your usage limit resets.">
-  <meta name="theme-color" content="#f4f3ee">
+  <meta name="theme-color" content="#112c23">
   <title>Codex Queue</title>
   <link rel="canonical" href="https://ravhello.github.io/codex-queue/">
   <link rel="stylesheet" href="site.css">
+  <link rel="icon" type="image/png" href="/assets/portfolio/favicon.png">
+  <link rel="stylesheet" href="/assets/portfolio/v1.css">
 </head>
-<body>
-  <header class="head">
-    <div class="wrap">
-      <a class="brand" href="https://github.com/ravhello/codex-queue"><span>ravhello /</span> codex-queue</a>
-      <nav aria-label="Project links">
-        <a href="https://github.com/ravhello/codex-queue">Source</a>
-        <a href="https://github.com/ravhello/codex-queue#quick-start">Quick start</a>
-        <a href="#workflow">How it works</a>
+<body class="portfolio-page queue-page">
+  <a class="skip skip-link" href="#content">Skip to content</a>
+  <header class="portfolio-bar">
+    <div class="portfolio-bar-inner">
+      <a class="portfolio-brand" href="/"><span class="portfolio-wordmark" aria-hidden="true">RR</span><span>Riccardo Ravello</span></a>
+      <nav class="portfolio-nav" aria-label="Portfolio">
+        <a href="/#projects">Projects</a>
+        <a href="https://github.com/ravhello/codex-queue">GitHub <span aria-hidden="true">↗</span></a>
       </nav>
     </div>
   </header>
-  <main class="wrap">
+  <main id="content">
     <section class="hero" aria-labelledby="project-title">
-      <div>
-        <p class="eyebrow">Local Codex utility</p>
-        <h1 id="project-title">Codex Queue</h1>
-        <p class="lead">Queue follow-up prompts for an existing Codex chat and continue in the same conversation after your usage limit resets.</p>
-        <div class="actions">
-          <a class="button primary" href="https://github.com/ravhello/codex-queue/releases/latest">Latest release</a>
-          <a class="button" href="https://github.com/ravhello/codex-queue/releases/download/v0.4.1/weekly-reset.mp4">Watch the walkthrough</a>
+      <div class="wrap">
+        <div>
+          <p class="eyebrow">Local Codex utility</p>
+          <h1 id="project-title">Codex Queue</h1>
+          <p class="lead">Queue follow-up prompts for an existing Codex chat. The local queue resumes that conversation when recorded usage limits clear.</p>
+          <div class="actions">
+            <a class="button primary" href="https://github.com/ravhello/codex-queue/releases/latest">Latest release</a>
+            <a class="button secondary" href="https://github.com/ravhello/codex-queue/releases/download/v0.4.1/weekly-reset.mp4">Watch the walkthrough</a>
+          </div>
         </div>
-      </div>
-      <figure class="frame dashboard">
+        <figure class="media dashboard">
           <img src="assets/dashboard.png" width="1265" height="712" alt="Codex Queue dashboard with two synthetic follow-up prompts waiting for a usage reset">
-          <figcaption>Codex Queue dashboard with synthetic demo data</figcaption>
+          <figcaption>Two follow-ups queued in the same chat. Synthetic example.</figcaption>
         </figure>
+      </div>
     </section>
-    <section class="workflow" id="workflow" aria-labelledby="workflow-title">
-      <h2 id="workflow-title">From queued prompt to continued chat</h2>
+    <section class="block wrap" id="workflow" aria-labelledby="workflow-title">
+      <h2 id="workflow-title">How the queue resumes</h2>
       <ol class="steps">
         <li><h3>Choose the chat</h3><p>Select an existing Codex task from the local dashboard.</p></li>
         <li><h3>Queue your follow-ups</h3><p>Add prompts in the order you want them sent. The dashboard shows their queue status.</p></li>
         <li><h3>Continue after the reset</h3><p>The running queue respects recorded usage windows, then sends the prompts to the same conversation.</p></li>
       </ol>
+      <p class="section-link"><a href="https://github.com/ravhello/codex-queue#quick-start">Read the quick start</a></p>
     </section>
   </main>
-  <footer class="wrap context">
+  <footer class="portfolio-footer"><div class="wrap footer-copy">
     <p>Codex Queue uses your signed-in local Codex CLI. Run the queue in the same Windows or WSL environment as the task.</p>
     <a href="https://github.com/ravhello/codex-queue/blob/main/docs/ARCHITECTURE.md">Read the architecture notes</a>
-  </footer>
+  </div></footer>
 </body>
 </html>
